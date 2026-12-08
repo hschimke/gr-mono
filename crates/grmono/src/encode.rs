@@ -196,7 +196,11 @@ fn crop_for(img: &MonoImage, meta: &SourceMeta, mode: Mode) -> ([u32; 2], [u32; 
     let mut origin = [0u32; 2];
     let mut size = [0u32; 2];
     for i in 0..2 {
-        let (mut o, mut e) = (meta.crop_origin[i], meta.crop_origin[i] + meta.crop_size[i]);
+        // Non-finite values can't come from the decoder, but never let them
+        // reach clamp(), which panics on NaN bounds.
+        let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
+        let (o0, s0) = (finite(meta.crop_origin[i]), finite(meta.crop_size[i]));
+        let (mut o, mut e) = (o0, o0 + s0);
         if mode == Mode::Merge4 {
             o = (o / 2.0).ceil();
             e = (e / 2.0).floor();
@@ -319,6 +323,25 @@ mod tests {
             ifd.get(tag::DEFAULT_CROP_SIZE).unwrap().uints(),
             Some(vec![4, 3])
         );
+    }
+
+    #[test]
+    fn hostile_crops_do_not_panic() {
+        for (o, sz) in [
+            ([f64::NAN, 1.0], [f64::INFINITY, 2.0]),
+            ([1e12, -5.0], [-1e12, 0.0]),
+            ([5.0, 3.0], [0.0, 0.0]),
+        ] {
+            let mut m = meta();
+            m.crop_origin = o;
+            m.crop_size = sz;
+            for mode in [Mode::Merge4, Mode::Pixel] {
+                let (dng, _) = encode(&image(6, 4, 0.0), &m, mode);
+                let ifd = parse(&dng);
+                let size = ifd.get(tag::DEFAULT_CROP_SIZE).unwrap().uints().unwrap();
+                assert!(size[0] >= 1 && size[1] >= 1);
+            }
+        }
     }
 
     #[test]

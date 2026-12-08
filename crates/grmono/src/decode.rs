@@ -24,6 +24,8 @@ pub(crate) struct Decoded {
 }
 
 const PHOTOMETRIC_CFA: u32 = 32803;
+/// Largest raw image accepted, in photosites.
+const MAX_PIXELS: usize = 400_000_000;
 const PHOTOMETRIC_LINEAR_RAW: u32 = 34892;
 
 pub(crate) fn decode(input: &[u8]) -> Result<Decoded, Error> {
@@ -37,6 +39,13 @@ pub(crate) fn decode(input: &[u8]) -> Result<Decoded, Error> {
 
     let width = req_uint(raw, tag::IMAGE_WIDTH)? as usize;
     let height = req_uint(raw, tag::IMAGE_LENGTH)? as usize;
+    // Refuse absurd sizes before allocating anything for them. The GR IV
+    // is 26MP; this leaves room for any real camera.
+    if width.checked_mul(height).is_none_or(|n| n > MAX_PIXELS) {
+        return Err(Error::Unsupported(format!(
+            "{width}×{height} image is too large"
+        )));
+    }
     let [top, left, bottom, right] = match raw.get(tag::ACTIVE_AREA).and_then(Entry::uints) {
         Some(a) if a.len() == 4 => [a[0], a[1], a[2], a[3]].map(|v| v as usize),
         Some(_) => return Err(Error::Malformed("ActiveArea needs 4 values".into())),
@@ -105,7 +114,7 @@ pub(crate) fn decode(input: &[u8]) -> Result<Decoded, Error> {
     let floats2 = |t: u16| {
         raw.get(t)
             .and_then(Entry::floats)
-            .filter(|v| v.len() == 2)
+            .filter(|v| v.len() == 2 && v.iter().all(|x| x.is_finite() && *x >= 0.0))
             .map(|v| [v[0], v[1]])
     };
     let crop_origin = floats2(tag::DEFAULT_CROP_ORIGIN).unwrap_or([0.0, 0.0]);
@@ -369,6 +378,11 @@ fn uncompressed(
         .map(|e| e.little_endian)
         .unwrap_or(true);
     let bits = bits as usize;
+    // An uncompressed image can't hold more samples than the file has
+    // bytes for; check before allocating.
+    if (width * height).div_ceil(8) * bits > input.len() {
+        return Err(Error::Malformed("image larger than the file".into()));
+    }
     let mut out = vec![0u16; width * height];
 
     let chunk = |off: u32, len: u32| -> Result<&[u8], Error> {
@@ -490,6 +504,23 @@ mod tests {
             let via_rawler = decode_compressed(&bytes, raw, 1, 30, 22).unwrap();
             assert_eq!(via_rawler, native);
         }
+    }
+
+    #[cfg(feature = "synth")]
+    #[test]
+    fn rejects_oversized_images_before_allocating() {
+        use crate::synth::SynthDng;
+        let mut s = SynthDng::new(8, 8);
+        s.width = 100_000;
+        s.height = 100_000;
+        s.active_area = [0, 0, 100_000, 100_000];
+        s.raw = vec![0; 64];
+        // to_bytes writes whatever raw holds; the header claims 10⁹ pixels.
+        assert!(matches!(decode(&s.to_bytes()), Err(Error::Unsupported(_))));
+        s.width = 20_000;
+        s.height = 10_000;
+        s.active_area = [0, 0, 10_000, 20_000];
+        assert!(matches!(decode(&s.to_bytes()), Err(Error::Malformed(_))));
     }
 
     #[test]
