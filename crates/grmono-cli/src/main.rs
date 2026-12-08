@@ -1,1 +1,352 @@
-fn main() {}
+//! `grmono`: convert colour Ricoh GR IV DNGs into monochrome DNGs.
+//!
+//! Takes files and folders. A folder means every `.dng` at its top level
+//! (not subfolders). Keeps going past a bad file, skips inputs that are
+//! already monochrome (such as its own earlier outputs), never touches the
+//! originals, and exits non-zero if any file failed.
+
+use std::collections::HashSet;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use clap::{Parser, ValueEnum};
+use grmono::{Error, Filter, Mode, Options, Weights};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "grmono",
+    version,
+    about = "Convert colour Ricoh GR IV DNGs into linear monochrome DNGs, without demosaicing",
+    long_about = "Convert colour Ricoh GR IV DNGs into linear monochrome DNGs, without \
+demosaicing, to preview how a GR IV Monochrome would render your shots.\n\n\
+Each INPUT is a DNG file or a folder; for a folder, every .dng at its top level is \
+converted (subfolders are not searched). Outputs are named \
+<stem>_mono-<mode>[-<filter>].dng and written next to the input unless --out-dir is given. \
+Originals are never modified."
+)]
+struct Cli {
+    /// DNG files or folders to convert.
+    #[arg(required = true, value_name = "INPUT")]
+    inputs: Vec<PathBuf>,
+
+    /// Conversion mode: merge4 = one pixel per 2×2 block (clean, quarter
+    /// size); pixel = one pixel per photosite (full size, filter grid on
+    /// saturated colours).
+    #[arg(long, value_enum, default_value_t = ModeArg::Merge4)]
+    mode: ModeArg,
+
+    /// Filter emulation preset.
+    #[arg(long, value_enum, default_value_t = FilterArg::None)]
+    filter: FilterArg,
+
+    /// Custom red, green and blue channel weights, e.g. 1,0.3,0.1.
+    /// Overrides --filter.
+    #[arg(long, value_name = "R,G,B", value_parser = parse_weights)]
+    weights: Option<Weights>,
+
+    /// Where to write outputs [default: next to each input].
+    #[arg(long, value_name = "DIR")]
+    out_dir: Option<PathBuf>,
+
+    /// Replace existing outputs instead of skipping them.
+    #[arg(long)]
+    overwrite: bool,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum ModeArg {
+    Merge4,
+    Pixel,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum FilterArg {
+    None,
+    Red,
+}
+
+fn parse_weights(s: &str) -> Result<Weights, String> {
+    let parts: Vec<f32> = s
+        .split(',')
+        .map(|p| p.trim().parse::<f32>())
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("expected three numbers like 1,0.3,0.1: {e}"))?;
+    let [r, g, b] = parts[..] else {
+        return Err(format!("expected three numbers, got {}", parts.len()));
+    };
+    if parts.iter().any(|w| !w.is_finite() || *w < 0.0) {
+        return Err("weights must be zero or more".into());
+    }
+    if r + g + b <= 0.0 {
+        return Err("at least one weight must be above zero".into());
+    }
+    Ok(Weights { r, g, b })
+}
+
+/// The settings, plus the suffix they give output names.
+struct Plan {
+    options: Options,
+    suffix: String,
+    out_dir: Option<PathBuf>,
+    overwrite: bool,
+}
+
+impl Plan {
+    fn from(cli: &Cli) -> Plan {
+        let mode = match cli.mode {
+            ModeArg::Merge4 => Mode::Merge4,
+            ModeArg::Pixel => Mode::Pixel,
+        };
+        let filter = match cli.filter {
+            FilterArg::None => Filter::None,
+            FilterArg::Red => Filter::Red,
+        };
+        let (weights, filter_name) = match cli.weights {
+            Some(w) => (w, Some(format!("w{}_{}_{}", w.r, w.g, w.b))),
+            None if filter == Filter::None => (Weights::NONE, None),
+            None => (filter.weights(), Some(filter.name().to_string())),
+        };
+        let mut suffix = format!("_mono-{}", mode.name());
+        if let Some(f) = filter_name {
+            suffix.push('-');
+            suffix.push_str(&f);
+        }
+        Plan {
+            options: Options { mode, weights },
+            suffix,
+            out_dir: cli.out_dir.clone(),
+            overwrite: cli.overwrite,
+        }
+    }
+
+    fn output_for(&self, input: &Path) -> PathBuf {
+        let stem = input.file_stem().unwrap_or_default().to_string_lossy();
+        let name = format!("{stem}{}.dng", self.suffix);
+        match &self.out_dir {
+            Some(d) => d.join(name),
+            None => input.with_file_name(name),
+        }
+    }
+}
+
+fn is_dng(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("dng"))
+}
+
+/// Expands folders into their top-level DNGs, sorted by name.
+fn collect(inputs: &[PathBuf], errors: &mut Vec<(PathBuf, String)>) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for input in inputs {
+        if input.is_dir() {
+            match fs::read_dir(input) {
+                Ok(entries) => {
+                    let mut found: Vec<PathBuf> = entries
+                        .filter_map(Result::ok)
+                        .map(|e| e.path())
+                        .filter(|p| p.is_file() && is_dng(p))
+                        .collect();
+                    found.sort();
+                    files.extend(found);
+                }
+                Err(e) => errors.push((input.clone(), format!("cannot read folder: {e}"))),
+            }
+        } else if input.is_file() {
+            files.push(input.clone());
+        } else {
+            errors.push((input.clone(), "no such file or folder".into()));
+        }
+    }
+    files
+}
+
+enum Outcome {
+    Converted {
+        output: PathBuf,
+        warnings: Vec<String>,
+    },
+    Skipped(String),
+}
+
+fn convert_one(
+    input: &Path,
+    plan: &Plan,
+    claimed: &mut HashSet<PathBuf>,
+) -> Result<Outcome, String> {
+    let output = plan.output_for(input);
+    if !claimed.insert(output.clone()) {
+        return Err(format!(
+            "another input in this run also writes {}",
+            output.display()
+        ));
+    }
+    if same_file(input, &output) {
+        return Err("output would overwrite the input".into());
+    }
+    if output.exists() && !plan.overwrite {
+        return Ok(Outcome::Skipped(format!(
+            "{} exists (use --overwrite to replace it)",
+            output.display()
+        )));
+    }
+
+    let bytes = fs::read(input).map_err(|e| format!("cannot read: {e}"))?;
+    // A decoder bug on one file must not end a whole batch.
+    let result = std::panic::catch_unwind(|| grmono::convert(&bytes, &plan.options))
+        .map_err(|_| "internal error while converting (please report this file)".to_string())?;
+    let converted = match result {
+        Ok(c) => c,
+        Err(Error::AlreadyMonochrome) => {
+            return Ok(Outcome::Skipped("already a monochrome DNG".into()))
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+
+    write_atomically(&output, &converted.dng)
+        .map_err(|e| format!("cannot write {}: {e}", output.display()))?;
+    Ok(Outcome::Converted {
+        output,
+        warnings: converted.warnings.iter().map(ToString::to_string).collect(),
+    })
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Writes to a temporary file beside the target, then renames it into
+/// place, so an interrupted run never leaves a truncated DNG behind.
+fn write_atomically(path: &Path, data: &[u8]) -> io::Result<()> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let result = (|| {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let plan = Plan::from(&cli);
+
+    if plan.options.mode == Mode::Pixel && plan.options.weights != Weights::NONE {
+        eprintln!(
+            "warning: a filter in pixel mode turns every tone into a grid of dots: \
+             the weaker colours' sites go nearly black.\n\
+             warning: use --mode merge4 for a clean filtered preview."
+        );
+    }
+    if let Some(dir) = &plan.out_dir {
+        if let Err(e) = fs::create_dir_all(dir) {
+            eprintln!("error: cannot create {}: {e}", dir.display());
+            return ExitCode::FAILURE;
+        }
+    }
+
+    let mut failures = Vec::new();
+    let files = collect(&cli.inputs, &mut failures);
+    for (path, msg) in &failures {
+        eprintln!("error: {}: {msg}", path.display());
+    }
+    let (mut converted, mut skipped) = (0, 0);
+    let mut claimed = HashSet::new();
+    for input in &files {
+        match convert_one(input, &plan, &mut claimed) {
+            Ok(Outcome::Converted { output, warnings }) => {
+                converted += 1;
+                println!("{} → {}", input.display(), output.display());
+                for w in warnings {
+                    eprintln!("warning: {}: {w}", input.display());
+                }
+            }
+            Ok(Outcome::Skipped(why)) => {
+                skipped += 1;
+                println!("skipped {}: {why}", input.display());
+            }
+            Err(msg) => {
+                eprintln!("error: {}: {msg}", input.display());
+                failures.push((input.clone(), msg));
+            }
+        }
+    }
+
+    println!(
+        "{converted} converted, {skipped} skipped, {} failed",
+        failures.len()
+    );
+    if failures.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan(args: &[&str]) -> Plan {
+        let mut argv = vec!["grmono"];
+        argv.extend(args);
+        argv.push("x.dng");
+        Plan::from(&Cli::parse_from(argv))
+    }
+
+    #[test]
+    fn names_outputs_by_mode_and_filter() {
+        let input = Path::new("/photos/R0001234.DNG");
+        let name = |args: &[&str]| plan(args).output_for(input);
+        assert_eq!(name(&[]), Path::new("/photos/R0001234_mono-merge4.dng"));
+        assert_eq!(
+            name(&["--mode", "pixel"]),
+            Path::new("/photos/R0001234_mono-pixel.dng")
+        );
+        assert_eq!(
+            name(&["--filter", "red"]),
+            Path::new("/photos/R0001234_mono-merge4-red.dng")
+        );
+        assert_eq!(
+            name(&["--filter", "red", "--weights", "1,0.3,0.05"]),
+            Path::new("/photos/R0001234_mono-merge4-w1_0.3_0.05.dng")
+        );
+        assert_eq!(
+            name(&["--out-dir", "/out"]),
+            Path::new("/out/R0001234_mono-merge4.dng")
+        );
+    }
+
+    #[test]
+    fn weights_override_the_filter() {
+        let p = plan(&["--filter", "red", "--weights", "0.5,1,2"]);
+        assert_eq!(
+            p.options.weights,
+            Weights {
+                r: 0.5,
+                g: 1.0,
+                b: 2.0
+            }
+        );
+        assert_eq!(plan(&["--filter", "red"]).options.weights, Weights::RED);
+    }
+
+    #[test]
+    fn rejects_bad_weights() {
+        assert!(parse_weights("1,2").is_err());
+        assert!(parse_weights("1,2,3,4").is_err());
+        assert!(parse_weights("1,x,3").is_err());
+        assert!(parse_weights("-1,1,1").is_err());
+        assert!(parse_weights("0,0,0").is_err());
+        assert!(parse_weights(" 1, 0.5 ,0").is_ok());
+    }
+}

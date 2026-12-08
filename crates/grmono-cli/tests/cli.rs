@@ -1,0 +1,162 @@
+//! Runs the `grmono` binary on synthetic DNGs in a scratch folder.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use grmono::synth::SynthDng;
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn colour_dng() -> Vec<u8> {
+    SynthDng::new(24, 20).fill(|_, _, _| 0.2).to_bytes()
+}
+
+fn grmono(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_grmono"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn text(o: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn converts_a_folder_top_level_only_and_keeps_going_past_bad_files() {
+    let dir = scratch("folder");
+    let dng = colour_dng();
+    fs::write(dir.join("R0001.dng"), &dng).unwrap();
+    fs::write(dir.join("R0002.DNG"), &dng).unwrap();
+    fs::write(dir.join("broken.dng"), b"not a dng").unwrap();
+    fs::write(dir.join("notes.txt"), b"hello").unwrap();
+    fs::create_dir(dir.join("sub")).unwrap();
+    fs::write(dir.join("sub/R0003.dng"), &dng).unwrap();
+
+    let out = grmono(&[dir.to_str().unwrap()]);
+    let log = text(&out);
+    assert!(!out.status.success(), "a failed file must fail the run");
+    assert!(log.contains("2 converted, 0 skipped, 1 failed"), "{log}");
+    assert!(log.contains("broken.dng"), "{log}");
+    assert_eq!(
+        names(&dir),
+        [
+            "R0001.dng",
+            "R0001_mono-merge4.dng",
+            "R0002.DNG",
+            "R0002_mono-merge4.dng",
+            "broken.dng",
+            "notes.txt",
+            "sub"
+        ]
+    );
+    assert_eq!(names(&dir.join("sub")), ["R0003.dng"]);
+    // Originals untouched.
+    assert_eq!(fs::read(dir.join("R0001.dng")).unwrap(), dng);
+}
+
+#[test]
+fn rerun_skips_existing_outputs_and_mono_inputs() {
+    let dir = scratch("rerun");
+    fs::write(dir.join("R0001.dng"), colour_dng()).unwrap();
+    let d = dir.to_str().unwrap();
+    assert!(grmono(&[d]).status.success());
+
+    // Second run: R0001's output exists; the output itself is mono.
+    let out = grmono(&[d]);
+    let log = text(&out);
+    assert!(out.status.success(), "{log}");
+    assert!(log.contains("0 converted, 2 skipped, 0 failed"), "{log}");
+    assert!(log.contains("already a monochrome DNG"), "{log}");
+    assert!(log.contains("--overwrite"), "{log}");
+}
+
+#[test]
+fn overwrite_replaces_outputs() {
+    let dir = scratch("overwrite");
+    let input = dir.join("R0001.dng");
+    fs::write(&input, colour_dng()).unwrap();
+    let output = dir.join("R0001_mono-merge4.dng");
+    fs::write(&output, b"stale").unwrap();
+
+    let out = grmono(&["--overwrite", input.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_ne!(fs::read(&output).unwrap(), b"stale");
+    // No temporary files left behind.
+    assert_eq!(names(&dir), ["R0001.dng", "R0001_mono-merge4.dng"]);
+}
+
+#[test]
+fn out_dir_mode_and_filter_shape_the_name() {
+    let dir = scratch("outdir");
+    let input = dir.join("R0001.dng");
+    fs::write(&input, colour_dng()).unwrap();
+    let out_dir = dir.join("converted/nested");
+    let i = input.to_str().unwrap();
+    let o = out_dir.to_str().unwrap();
+
+    let out = grmono(&["--mode", "pixel", "--filter", "red", "--out-dir", o, i]);
+    let log = text(&out);
+    assert!(out.status.success(), "{log}");
+    assert!(
+        log.contains("grid of dots"),
+        "pixel + filter must warn: {log}"
+    );
+
+    assert!(grmono(&["--weights", "1,0.5,0", "--out-dir", o, i])
+        .status
+        .success());
+    assert_eq!(
+        names(&out_dir),
+        ["R0001_mono-merge4-w1_0.5_0.dng", "R0001_mono-pixel-red.dng"]
+    );
+    assert_eq!(names(&dir), ["R0001.dng", "converted"]);
+}
+
+#[test]
+fn two_inputs_with_one_output_name_do_not_clobber_each_other() {
+    let dir = scratch("collide");
+    fs::create_dir_all(dir.join("a")).unwrap();
+    fs::create_dir_all(dir.join("b")).unwrap();
+    fs::write(dir.join("a/R0001.dng"), colour_dng()).unwrap();
+    fs::write(dir.join("b/R0001.dng"), colour_dng()).unwrap();
+    let out = grmono(&[
+        "--out-dir",
+        dir.join("out").to_str().unwrap(),
+        dir.join("a").to_str().unwrap(),
+        dir.join("b").to_str().unwrap(),
+    ]);
+    let log = text(&out);
+    assert!(!out.status.success());
+    assert!(log.contains("1 converted, 0 skipped, 1 failed"), "{log}");
+    assert!(log.contains("also writes"), "{log}");
+}
+
+#[test]
+fn missing_inputs_fail_and_bad_options_are_usage_errors() {
+    let out = grmono(&["/definitely/not/here.dng"]);
+    assert!(!out.status.success());
+    assert!(text(&out).contains("no such file or folder"));
+
+    let out = grmono(&["--weights", "1,2", "x.dng"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+}
