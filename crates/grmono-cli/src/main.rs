@@ -221,15 +221,35 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 /// Writes to a temporary file beside the target, then renames it into
 /// place, so an interrupted run never leaves a truncated DNG behind.
+///
+/// The temporary file is created with `create_new` (O_EXCL), which refuses
+/// any existing path, symlinks included, so a planted link can't redirect
+/// the write.
 fn write_atomically(path: &Path, data: &[u8]) -> io::Result<()> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    let result = (|| {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(data)?;
-        f.sync_all()?;
-        fs::rename(&tmp, path)
-    })();
+    let (tmp, mut file) = (0..100)
+        .find_map(|attempt| {
+            let tmp = path.with_file_name(format!(".{name}.{}-{attempt}.tmp", std::process::id()));
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+            {
+                Ok(f) => Some(Ok((tmp, f))),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => None,
+                Err(e) => Some(Err(e)),
+            }
+        })
+        .unwrap_or_else(|| {
+            Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "no free temporary file name",
+            ))
+        })?;
+    let result = file
+        .write_all(data)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(&tmp, path));
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -338,6 +358,24 @@ mod tests {
             }
         );
         assert_eq!(plan(&["--filter", "red"]).options.weights, Weights::RED);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temp_files_never_follow_planted_symlinks() {
+        let dir = std::env::temp_dir().join(format!("grmono-symlink-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("victim");
+        fs::write(&victim, b"keep me").unwrap();
+        let out = dir.join("out.dng");
+        let planted = dir.join(format!(".out.dng.{}-0.tmp", std::process::id()));
+        std::os::unix::fs::symlink(&victim, &planted).unwrap();
+
+        write_atomically(&out, b"new").unwrap();
+        assert_eq!(fs::read(&victim).unwrap(), b"keep me");
+        assert_eq!(fs::read(&out).unwrap(), b"new");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
