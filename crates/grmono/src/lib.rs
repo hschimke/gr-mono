@@ -11,6 +11,7 @@
 //! noise reduction or tone curve: the output stays a linear raw file.
 
 pub mod cfa;
+mod encode;
 pub mod mono;
 pub mod opcodes;
 #[doc(hidden)]
