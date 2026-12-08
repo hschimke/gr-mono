@@ -24,4 +24,8 @@ rayon = { version = "1.10", optional = true }
 thiserror = "2"
 
 [dev-dependencies]
-grmono = { path = ".", features = ["synth"] }
+grmono = { path = ".", default-features = false, features = ["synth"] }
+
+[[example]]
+name = "synthetic"
+required-features = ["synth"]

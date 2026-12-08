@@ -106,6 +106,8 @@ pub struct Entry {
     pub count: u32,
     pub data: Vec<u8>,
     pub little_endian: bool,
+    /// Where the 12-byte directory entry sits in the file it was read from.
+    pub position: Option<usize>,
 }
 
 impl Entry {
@@ -116,6 +118,7 @@ impl Entry {
             count,
             data,
             little_endian: true,
+            position: None,
         }
     }
 
@@ -296,6 +299,7 @@ impl Entry {
             count: self.count,
             data,
             little_endian: true,
+            position: None,
         }
     }
 }
@@ -418,6 +422,7 @@ impl<'a> Reader<'a> {
                     count,
                     data: data.to_vec(),
                     little_endian: self.le,
+                    position: Some(e),
                 },
             );
         }
@@ -625,6 +630,7 @@ mod tests {
             count: 1,
             data: vec![0, 0, 0, 1, 0, 0, 0, 4],
             little_endian: false,
+            position: None,
         };
         assert_eq!(e.float(0), Some(0.25));
         let le = e.to_little_endian();

@@ -11,9 +11,12 @@
 //! noise reduction or tone curve: the output stays a linear raw file.
 
 pub mod cfa;
+mod decode;
 mod encode;
 pub mod mono;
 pub mod opcodes;
+#[cfg(feature = "synth")]
+pub mod synth;
 #[doc(hidden)]
 pub mod tiff;
 
@@ -217,4 +220,29 @@ pub enum Error {
     Decode(String),
     #[error("invalid options: {0}")]
     InvalidOptions(String),
+}
+
+/// Converts a colour DNG into a linear monochrome DNG.
+///
+/// Returns [`Error::AlreadyMonochrome`] for single-channel inputs, so
+/// callers can skip them rather than count them as failures.
+pub fn convert(input: &[u8], opts: &Options) -> Result<Converted, Error> {
+    opts.weights.validate()?;
+    let decode::Decoded {
+        cfa,
+        meta,
+        mut warnings,
+    } = decode::decode(input)?;
+    let mono = match opts.mode {
+        Mode::Merge4 => mono::merge4(&cfa, opts.weights),
+        Mode::Pixel => mono::pixel(&cfa, opts.weights),
+    };
+    let (dng, encode_warnings) = encode::encode(&mono, &meta, opts.mode);
+    warnings.extend(encode_warnings);
+    Ok(Converted {
+        dng,
+        width: mono.width as u32,
+        height: mono.height as u32,
+        warnings,
+    })
 }
