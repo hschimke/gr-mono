@@ -29,3 +29,6 @@ grmono = { path = ".", default-features = false, features = ["synth"] }
 [[example]]
 name = "synthetic"
 required-features = ["synth"]
+
+[[example]]
+name = "inspect"

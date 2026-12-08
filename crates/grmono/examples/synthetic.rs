@@ -2,7 +2,9 @@
 //! output format in `dng_validate`, Lightroom and Apple Photos before any
 //! real GR IV file is involved (design step 1).
 //!
-//!     cargo run -p grmono --example synthetic --features synth -- <out-dir>
+//!     cargo run -p grmono --example synthetic --features synth -- <out-dir> [full]
+//!
+//! With `full`, the frame is GR IV-sized (about 26MP) instead of 1MP.
 //!
 //! The scene is a flat 18% grey frame with a horizontal ramp from black to
 //! two stops over white along the bottom, and red, green and blue patches.
@@ -19,9 +21,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     std::fs::create_dir_all(&dir)?;
 
-    let (w, h) = (1204u32, 804u32);
+    let full = std::env::args().nth(2).as_deref() == Some("full");
+    let (w, h) = if full {
+        (6260u32, 4176u32)
+    } else {
+        (1204, 804)
+    };
     let mut s = SynthDng::new(w, h);
-    s.crop = Some(([8, 8], [1184, 784]));
+    s.crop = Some(([8, 8], [w - 20, h - 20]));
     let (aw, ah) = (w - 4, h - 4);
     s.fill(|r, c, color| {
         if r >= ah || c >= aw {
