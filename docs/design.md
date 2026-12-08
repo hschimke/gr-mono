@@ -1,0 +1,324 @@
+# GR IV raw-to-mono converter — design
+
+Dec 7, 2026 · Henry Schimke
+
+> This is the design the implementation follows. Where the implementation
+> departs from it, the departure is listed in
+> [Implementation notes](#implementation-notes) at the end.
+
+## Intent
+
+A Rust command-line tool that turns colour Ricoh GR IV DNGs into monochrome
+DNGs without ever demosaicing. The purpose is to preview how a GR IV
+Monochrome would render the user's own shots before buying one.
+
+The Monochrome uses the same 26MP sensor and 28mm-equivalent lens as the
+GR IV, minus the colour filter array. So the GR IV's raw photosites are the
+closest available stand-in for what the Monochrome records. The output is a
+mono raw file, edited the way a real Monochrome file would be.
+
+## Goals, non-goals, anti-goals
+
+Goals
+
+- Two conversion modes, both without demosaicing:
+  - **Merge 4**: one grey pixel per 2×2 block, 26MP → about 6.5MP, clean
+    tones, no filter grid.
+  - **Pixel by pixel**: one grey pixel per photosite at full 26MP; maximum
+    detail, with a filter grid on saturated colours.
+- An optional red-filter setting that imitates the Monochrome's built-in red
+  filter.
+- Output is a linear monochrome DNG that opens in the user's raw editor.
+- Converts single files or a whole folder.
+
+Non-goals (v1)
+
+- Any colour output.
+- Other cameras or raw formats (keep the input side swappable so they can
+  come later).
+- A GUI.
+- Recreating Ricoh's Solid and Grainy JPEG looks.
+- An exact spectral match to the Monochrome sensor.
+
+Anti-goals (failure even if it runs)
+
+- Any interpolation between neighbouring photosites. That is demosaicing by
+  another name.
+- Baked-in processing: gamma, sharpening, noise reduction or tone curves.
+  The output must stay a raw, linear file.
+- Modifying or overwriting the original DNGs.
+
+## Constraints
+
+- Input: GR IV DNGs with a 2×2 Bayer filter array. Read the layout from the
+  file's CFAPattern tag rather than assuming RGGB.
+- Metadata to honour from the input: BlackLevel (per channel), WhiteLevel,
+  LinearizationTable if present, AsShotNeutral (white balance), ActiveArea,
+  DefaultCropOrigin/Size, EXIF.
+- No demosaic: every output value comes only from photosites in its own pixel
+  (pixel by pixel) or its own 2×2 block (merge 4).
+- Output: DNG with PhotometricInterpretation = LinearRaw (34892),
+  SamplesPerPixel = 1, 16-bit unsigned. A monochrome DNG needs no ColorMatrix
+  (the spec requires it only for colour files).
+- Originals are read-only: output goes to a new file.
+- Language and libraries: Rust. rawler (dnglab) to decode; the pure-Rust dng
+  crate to write. rawler's API is not yet stable, so pin its exact version.
+  Its LGPL-2.1 licence is fine for an open-source project. A closed-source
+  binary or web app that bundles it statically would carry relinking
+  obligations.
+
+Target editors: Lightroom is the main one; Apple Photos is a nice-to-have. A
+file Lightroom rejects is a failure. A file only Photos rejects is a known gap.
+
+## Approaches
+
+The Rust command-line tool was picked: the user writes Rust, and it gives one
+fast program that handles a whole folder.
+
+| Approach | How | Trade-off |
+|---|---|---|
+| Rust CLI (picked) | rawler decodes, maths in plain Rust, dng crate writes the mono DNG | One fast binary, batch-friendly; rawler's API is unstable, so pin it |
+| Python script | rawpy (LibRaw) + numpy, DNG written with tifffile and hand-set tags | Quickest to tweak; slower, needs Python, DNG tags fiddly to get right |
+| Existing tools | dcraw "document mode" (-d) | No code; outputs TIFF rather than a mono raw, no merge 4, no red filter |
+
+## Architecture
+
+The project is a Cargo workspace with the conversion in a library crate and
+everything file-related in a separate CLI crate. That way the library can
+later be compiled to WebAssembly and run in a browser.
+
+| Crate | Owns | Depends on |
+|---|---|---|
+| `grmono` (lib) | Decode DNG bytes, convert, encode mono DNG bytes | rawler, dng |
+| `grmono-cli` (binary `grmono`) | Arguments, files and folders, naming, overwrite rules, printing warnings and errors | grmono, clap |
+
+Library rules (design calls, check these):
+
+- Bytes in, bytes out: one entry point shaped like
+  `convert(input: &[u8], opts: &Options) -> Result<Converted, Error>`.
+  `Converted` holds the DNG bytes plus a list of warnings. No paths, no
+  `std::fs`, no printing. The DNG writer targets an in-memory
+  `Cursor<Vec<u8>>`.
+- The conversion maths lives in its own module and works on a plain CFA
+  buffer type (samples, pattern, black levels by 2×2 position, white level,
+  white balance). It knows nothing about the decoder.
+- The decoder sits behind a default-on `rawler` feature, so the maths and the
+  writer build for WebAssembly even if rawler can't. rawler also brings
+  decoders for many proprietary formats that a DNG-only tool doesn't need. If
+  step 0 shows GR IV DNGs use a compression the dng crate's reader can
+  handle, a dng-crate decoder replaces rawler and the whole library builds for
+  WebAssembly.
+- No threads required. Parallel processing via rayon sits behind an optional
+  `parallel` feature: on for the CLI, off for WebAssembly.
+- Warnings (such as skipped opcodes) come back as data; the CLI decides how
+  to show them.
+- CI runs
+  `cargo check -p grmono --target wasm32-unknown-unknown --no-default-features`
+  from day one, so a dependency that breaks WebAssembly shows up immediately.
+
+Not in v1: wasm-bindgen bindings and a web page.
+
+## Design
+
+Every output value is a weighted sum of photosites from its own pixel or 2×2
+block, written as a linear 16-bit mono DNG. White in both modes is the point
+where a neutral grey's first channel clips.
+
+### Normalise
+
+For each photosite at (row, col), with black level *b* indexed by its 2×2
+position (row % 2, col % 2) and white level *W* (after any
+LinearizationTable lookup). Index by position, not by colour, because the two
+greens can have different black levels.
+
+    v = (raw − b_c) / (W − b_c)
+
+Negative values (noise below black) are kept, not clamped, until the write
+step.
+
+**CFA phase.** The spec says outright that BlackLevel's repeating pattern
+starts at the ActiveArea corner. Decoders such as rawspeed treat CFAPattern
+as starting at the full image's corner instead. So if ActiveArea's top or
+left offset is odd, the colour pattern must be shifted by one, or red and
+blue silently swap. Check whether rawler already does this shift, and cover
+it with a test that uses an odd offset. Step 0 shows whether the GR IV's
+offset is odd at all.
+
+### Channel weights
+
+Weights w_R, w_G, w_B describe the filter in front of the lens. No filter =
+1, 1, 1. The red-filter preset and custom weights change them. The red
+preset's values are a starting guess, to be tuned by eye against Monochrome
+samples.
+
+### Merge 4
+
+Each 2×2 block aligned to the CFA pattern becomes one pixel. The two greens
+are averaged, so each colour counts once. A pixel with no filter sees roughly
+the sum of the red, green and blue filter bands.
+
+    m = (w_R·r + w_G·(g1 + g2)/2 + w_B·b) / (w_R + w_G + w_B)
+
+No white-balance gains are applied, so the colour of the light shifts tones
+the way it would on a bare mono sensor (tungsten light brightens reds).
+AsShotNeutral (n_c) is used only to set the white point. That point is the
+value m takes on a neutral grey at the moment its first channel clips:
+
+    n̂_c     = n_c / max_k n_k
+    m_white = (w_R·n̂_R + w_G·n̂_G + w_B·n̂_B) / (w_R + w_G + w_B)
+    out     = min(1, m / m_white)
+
+A neutral highlight reaches white exactly when the camera's first channel
+clips, with no jump and no soft shoulder in the top stop. A coloured
+highlight where only one channel clipped comes out a little too dark, which
+is acceptable for a preview.
+
+Output size is half the active area in each dimension (rounded down), and the
+default crop is halved to match.
+
+### Pixel by pixel
+
+Each photosite becomes one pixel. It is scaled by its channel's
+white-balance gain, so a neutral grey reads the same on R, G and B sites.
+That gain is the best single-sample estimate of what an unfiltered pixel
+would have recorded. With AsShotNeutral values n_c:
+
+    g_c = max_k n_k / n_c
+    p   = min(1, w_c · g_c · v)
+
+Every gain is at least 1, and clamping at 1 puts white where a neutral grey's
+first channel clips, the same white point as merge 4. Blown highlights come
+out flat white on every site, so pulling Highlights down in Lightroom shows
+no checkerboard. The extra red and blue data above that point is discarded.
+
+Because the gains come from the in-camera white balance, the camera's WB
+setting changes tones in this mode but not in merge 4. A badly wrong WB
+preset gives wrong gains, and neutrals then show a grid. A later
+`--wb daylight` option could derive gains from the file's colour matrix
+instead.
+
+Saturated colours still show the filter grid, which is expected. With a
+filter preset, the grid covers every tone, neutrals included: under the red
+preset the green and blue sites go nearly black, turning greys into a screen
+of bright dots. The CLI prints a prominent warning recommending merge 4 when
+a filter is combined with pixel mode.
+
+### Write the DNG
+
+- Values: 16-bit with a small fixed offset, and BlackLevel set to that
+  offset, so below-black noise survives. WhiteLevel = 65535.
+- BaselineExposure: carry over the input's value; add to it, never overwrite
+  it, if brightness needs adjusting.
+- Metadata by allowlist: EXIF exposure, lens and date; Make/Model;
+  Orientation. UniqueCameraModel gets a distinct value
+  ("RICOH GR IV mono preview") so Lightroom doesn't apply the colour GR IV's
+  profile. Never carry over CFAPattern, CFARepeatPatternDim,
+  BlackLevelRepeatDim, AsShotNeutral, AnalogBalance, ColorMatrix*,
+  ForwardMatrix*, CameraCalibration* or CalibrationIlluminant*.
+- Opcodes: parse, never copy raw bytes.
+  - In OpcodeList3, keep FixVignetteRadial. Rewrite a 3-plane
+    WarpRectilinear to 1 plane, keeping the green plane's coefficients.
+  - Skip GainMap and any unknown opcode with a warning. Skip OpcodeList1/2
+    with a warning.
+  - In merge 4, halve any field given in pixels; WarpRectilinear and
+    FixVignetteRadial use normalised coordinates and stay as they are.
+  - Step 0 shows which opcodes GR IV files actually carry, which sets how
+    much of this gets built.
+- Compression: none in v1 (about 52MB per file in pixel mode, 13MB in
+  merge 4). Lossless JPEG later.
+- Preview: none in v1. Add a small 8-bit greyscale preview if Finder, Quick
+  Look or Photos show blanks.
+- Name: `<input stem>_mono-<mode>[-<filter>].dng`, written next to the input
+  unless `--out-dir` is given.
+
+## Command line
+
+One binary, `grmono`. It takes files and folders, converts every `.dng` it
+finds at the top level of each folder (not subfolders), and keeps going past
+a bad file. Files that are already mono DNGs (SamplesPerPixel = 1), such as
+its own earlier outputs, are skipped and counted as skipped, not failed. It
+exits non-zero if any file failed.
+
+    grmono [OPTIONS] <INPUT>...
+
+      --mode <merge4|pixel>     conversion mode            [default: merge4]
+      --filter <none|red>       filter emulation preset    [default: none]
+      --weights <R,G,B>         custom channel weights (overrides --filter)
+      --out-dir <DIR>           where to write             [default: next to input]
+      --overwrite               replace existing outputs   [default: skip them]
+
+Example: `grmono --mode pixel ~/Pictures/GR/2026-12-05/` writes
+`R0001234_mono-pixel.dng` beside each original.
+
+## Risks, order of work, open questions
+
+The biggest risk is whether the user's raw editor accepts a home-made mono
+DNG. Prove that first, before any conversion maths.
+
+Risks
+
+- **Editor acceptance**: editors may reject or mis-render a single-channel
+  LinearRaw DNG from an unknown camera model. Apple lists monochrome raw
+  support model by model (e.g. specific Leica Monochroms), so a generic mono
+  DNG in Photos is uncertain. In 2015, Monochrom DNGs crashed Photos
+  libraries, so test Photos only in a throwaway library. Mitigation: step 1
+  and the verification checks below.
+- **dng crate capabilities**: confirm it can write to memory, write LinearRaw
+  with SamplesPerPixel = 1, and write custom opcode lists. If it can't, write
+  the TIFF structure directly.
+- **rawler**: may not expose every tag needed (per-position black levels,
+  AsShotNeutral, opcode lists, Orientation), and may not build for
+  WebAssembly. Missing tags are read with the dng crate; the WebAssembly side
+  is handled by the feature gate.
+- **CFA phase**: an odd ActiveArea offset silently swaps red and blue if the
+  pattern isn't shifted (see Design).
+- **Opcodes**: unknown which ones GR IV files carry. Copying them verbatim
+  into a 1-plane file breaks the spec, hence parsing. A skipped GainMap
+  leaves corners darker than the camera's own rendering.
+- **White balance in pixel mode**: tones depend on the in-camera WB setting;
+  a badly wrong preset shows a grid on neutrals.
+
+Order of work
+
+0. Inspect real files. Dump every tag of 2–3 GR IV DNGs, including a
+   high-ISO shot and a portrait-orientation shot. Record: compression, bit
+   depth, LinearizationTable, ActiveArea and whether its offset is odd, black
+   levels per position, BaselineExposure, Orientation, and the opcodes in
+   lists 1, 2 and 3. This decides the decoder and how much opcode work is
+   needed.
+1. Prove the output format. Write a synthetic flat-grey mono DNG to memory
+   with the dng crate. Run Adobe's `dng_validate` on it, then open it in
+   Lightroom, then in Apple Photos using a throwaway library.
+2. Decode a real GR IV DNG with the chosen decoder into the CFA buffer type.
+3. Merge 4, with its unit tests.
+4. Pixel by pixel, with its unit tests.
+5. Red filter preset and custom weights.
+6. Opcode parsing and rewriting, scoped by step 0.
+7. CLI: folder scan, skip rules, naming, error reporting.
+
+Calls made in this design (check these)
+
+- Merge 4 is the default mode.
+- Red preset weights start at R 1.0, G 0.1, B 0.02, tuned by eye later.
+- In both modes, white is where a neutral grey's first channel clips, and
+  output is clamped there.
+- Black offset of 1024 in the 16-bit output; the exact value is the builder's
+  choice.
+- Folder scans are top level only; mono DNG inputs are skipped.
+- v1 output is uncompressed and has no embedded preview.
+- Tool name `grmono`.
+
+## Verification
+
+- Unit tests on synthetic mosaics: flat grey gives flat output in both modes;
+  an odd ActiveArea offset keeps colours in place; below-black noise
+  survives; blown neutral highlights come out uniform white in pixel mode; a
+  neutral at first clip maps to exactly white in merge 4.
+- Every kind of output file passes Adobe's `dng_validate` from the DNG SDK.
+- CI: the WebAssembly cargo check above.
+- By eye: a shot with a blown sky, opened in Lightroom with Highlights at
+  −100, shows no checkerboard in pixel mode.
+
+## Implementation notes
+
+Filled in as the build departs from or settles questions in the design above.

@@ -1,0 +1,18 @@
+[package]
+name = "grmono-cli"
+description = "Command-line front end for grmono"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "grmono"
+path = "src/main.rs"
+
+[dependencies]
+grmono = { path = "../grmono", features = ["parallel"] }
+clap = { version = "4.5", features = ["derive"] }
+
+[dev-dependencies]
+grmono = { path = "../grmono", features = ["parallel", "synth"] }

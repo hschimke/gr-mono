@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["crates/grmono", "crates/grmono-cli"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+rust-version = "1.89"
+publish = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# The conversion loops are hot; keep tests on large synthetic images quick.
+[profile.dev.package.grmono]
+opt-level = 2

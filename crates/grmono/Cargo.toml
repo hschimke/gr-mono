@@ -1,0 +1,27 @@
+[package]
+name = "grmono"
+description = "Convert colour Ricoh GR IV DNGs into linear monochrome DNGs without demosaicing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = ["rawler"]
+# Decode compressed DNG pixel data through rawler. Uncompressed DNGs are
+# decoded natively, so the library still works (and builds for WebAssembly)
+# without it.
+rawler = ["dep:rawler"]
+# Spread the per-pixel maths over threads. On for the CLI, off for WebAssembly.
+parallel = ["dep:rayon"]
+# Synthetic colour DNG builder, used by tests here and in the CLI crate.
+synth = []
+
+[dependencies]
+# rawler's API is not stable: pin the exact version.
+rawler = { version = "=0.8.0", optional = true }
+rayon = { version = "1.10", optional = true }
+thiserror = "2"
+
+[dev-dependencies]
+grmono = { path = ".", features = ["synth"] }
