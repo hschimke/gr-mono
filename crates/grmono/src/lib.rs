@@ -10,8 +10,190 @@
 //! There is no interpolation between neighbours, and no gamma, sharpening,
 //! noise reduction or tone curve: the output stays a linear raw file.
 
+pub mod cfa;
+pub mod mono;
+pub mod opcodes;
 #[doc(hidden)]
 pub mod tiff;
+
+use std::fmt;
+
+pub use cfa::{CfaImage, Color};
+pub use mono::MonoImage;
+
+/// How photosites become grey pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// One grey pixel per CFA-aligned 2×2 block: half the size in each
+    /// dimension, clean tones, no filter grid.
+    #[default]
+    Merge4,
+    /// One grey pixel per photosite at full resolution: maximum detail, with
+    /// a filter grid on saturated colours.
+    Pixel,
+}
+
+impl Mode {
+    /// The name used on the command line and in output file names.
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Merge4 => "merge4",
+            Mode::Pixel => "pixel",
+        }
+    }
+}
+
+/// Relative weights of the red, green and blue photosites: the filter in
+/// front of the lens.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Weights {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+}
+
+impl Weights {
+    /// No filter.
+    pub const NONE: Weights = Weights {
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+    };
+
+    /// A starting guess at the Monochrome's built-in red filter, to be tuned
+    /// by eye against real Monochrome samples.
+    pub const RED: Weights = Weights {
+        r: 1.0,
+        g: 0.1,
+        b: 0.02,
+    };
+
+    /// The weight of one colour.
+    pub fn of(&self, c: Color) -> f32 {
+        match c {
+            Color::Red => self.r,
+            Color::Green => self.g,
+            Color::Blue => self.b,
+        }
+    }
+
+    fn sum(&self) -> f32 {
+        self.r + self.g + self.b
+    }
+
+    fn validate(&self) -> Result<(), Error> {
+        let all = [self.r, self.g, self.b];
+        if all.iter().any(|w| !w.is_finite() || *w < 0.0) {
+            return Err(Error::InvalidOptions(
+                "weights must be finite and not negative".into(),
+            ));
+        }
+        if self.sum() <= 0.0 {
+            return Err(Error::InvalidOptions(
+                "at least one weight must be above zero".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Default for Weights {
+    fn default() -> Self {
+        Weights::NONE
+    }
+}
+
+/// Filter emulation presets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Filter {
+    #[default]
+    None,
+    Red,
+}
+
+impl Filter {
+    pub fn weights(self) -> Weights {
+        match self {
+            Filter::None => Weights::NONE,
+            Filter::Red => Weights::RED,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Filter::None => "none",
+            Filter::Red => "red",
+        }
+    }
+}
+
+/// Conversion settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Options {
+    pub mode: Mode,
+    pub weights: Weights,
+}
+
+/// The result of a conversion.
+#[derive(Clone, Debug)]
+pub struct Converted {
+    /// The complete monochrome DNG file.
+    pub dng: Vec<u8>,
+    /// Width and height of the stored image, in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// Things the caller may want to tell the user about.
+    pub warnings: Vec<Warning>,
+}
+
+/// Something that did not stop the conversion but changes its result.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Warning {
+    /// An opcode was dropped instead of carried over.
+    OpcodeSkipped {
+        list: u8,
+        id: u32,
+        name: &'static str,
+    },
+    /// A whole opcode list (1 or 2) was dropped: those lists act on the raw
+    /// mosaic, which the output no longer has.
+    OpcodeListSkipped { list: u8, count: usize },
+    /// The file has no AsShotNeutral, so white balance was taken as neutral
+    /// (1, 1, 1). Highlights may clip early or late.
+    NoAsShotNeutral,
+    /// BlackLevelDeltaH/V vary across the frame; only their average per 2×2
+    /// position was applied.
+    BlackLevelDeltaApproximated,
+}
+
+impl fmt::Display for Warning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Warning::OpcodeSkipped { list, id, name } => write!(
+                f,
+                "skipped {name} (opcode {id}) from OpcodeList{list}{}",
+                if *id == opcodes::id::GAIN_MAP {
+                    "; corners may be darker than the camera's own rendering"
+                } else {
+                    ""
+                }
+            ),
+            Warning::OpcodeListSkipped { list, count } => write!(
+                f,
+                "skipped OpcodeList{list} ({count} opcode{}): it applies to the colour mosaic",
+                if *count == 1 { "" } else { "s" }
+            ),
+            Warning::NoAsShotNeutral => write!(
+                f,
+                "no AsShotNeutral in the file; assumed neutral white balance"
+            ),
+            Warning::BlackLevelDeltaApproximated => write!(
+                f,
+                "BlackLevelDeltaH/V vary across the frame; applied their average only"
+            ),
+        }
+    }
+}
 
 /// Why a conversion failed.
 #[derive(Debug, thiserror::Error)]
