@@ -347,6 +347,10 @@ struct Reader<'a> {
     buf: &'a [u8],
     le: bool,
     seen: usize,
+    /// Value bytes still allowed to be copied out of `buf`. Entries may
+    /// point at overlapping data, so without a budget a small file could
+    /// make the reader copy the same megabytes thousands of times.
+    budget: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -403,6 +407,10 @@ impl<'a> Reader<'a> {
             } else {
                 self.slice(self.u32(e + 8)? as usize, len)?
             };
+            self.budget = self
+                .budget
+                .checked_sub(data.len())
+                .ok_or_else(|| Error::Malformed("tag values larger than the file".into()))?;
             ifd.entries.insert(
                 tag,
                 Entry {
@@ -435,7 +443,12 @@ impl Tiff {
             Some(b"MM") => false,
             _ => return Err(Error::NotTiff),
         };
-        let mut r = Reader { buf, le, seen: 0 };
+        let mut r = Reader {
+            buf,
+            le,
+            seen: 0,
+            budget: buf.len(),
+        };
         if r.u16(2)? != 42 {
             return Err(Error::NotTiff);
         }
@@ -623,5 +636,22 @@ mod tests {
     fn rejects_garbage_and_truncation() {
         assert!(matches!(Tiff::parse(b"hello"), Err(Error::NotTiff)));
         assert!(Tiff::parse(b"II\x2a\x00\xff\x00\x00\x00").is_err());
+    }
+
+    #[test]
+    fn caps_copies_of_overlapping_values() {
+        // 100 entries that all point at the same 1000-byte region.
+        let mut f = b"II\x2a\x00\x08\x00\x00\x00".to_vec();
+        f.extend(100u16.to_le_bytes());
+        let data_off = 8 + 2 + 100 * 12 + 4;
+        for t in 0..100u16 {
+            f.extend((1000 + t).to_le_bytes());
+            f.extend(ty::UNDEFINED.to_le_bytes());
+            f.extend(1000u32.to_le_bytes());
+            f.extend((data_off as u32).to_le_bytes());
+        }
+        f.extend(0u32.to_le_bytes());
+        f.resize(data_off + 1000, 0);
+        assert!(matches!(Tiff::parse(&f), Err(Error::Malformed(_))));
     }
 }
