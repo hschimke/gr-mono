@@ -321,4 +321,72 @@ Calls made in this design (check these)
 
 ## Implementation notes
 
-Filled in as the build departs from or settles questions in the design above.
+Where the build departs from the design above, or settles a question the
+design left open (Dec 8, 2026).
+
+**The `dng` crate is not used.** It is licensed AGPL-3.0, which the design
+didn't weigh. It would make the whole tool AGPL, and the planned web build
+would come under the AGPL's network clause. The design's own fallback ("write
+the TIFF structure directly") is used instead: `grmono::tiff` is a small
+reader and writer of classic TIFF. It writes to a `Vec<u8>` and gives full
+control over LinearRaw, SamplesPerPixel = 1 and opcode lists.
+
+**Decoder.** Tags are always read by the crate's own parser, so rawler's
+gaps in tag coverage don't matter. Pixel data is decoded natively when it is
+uncompressed (strips or tiles, 1–16 bits). Anything compressed goes to
+rawler, behind the default-on `rawler` feature. So the whole library already
+builds for WebAssembly and converts uncompressed DNGs there. Whether GR IV
+DNGs are uncompressed is still a step-0 question. The GR III's are, as far as
+I know.
+
+**CFA phase, answered.** rawler *does* shift CFAPattern, into full-image
+coordinates. grmono doesn't use rawler's pattern. It crops to the ActiveArea
+first and reads both CFAPattern and BlackLevel's repeat pattern from that
+corner. That is how Adobe's DNG SDK reads them, so no shift is needed for any
+offset. Tests cover odd offsets in either or both axes, and all four Bayer
+phases.
+
+**rawler dithers LinearizationTable lookups** (rawspeed style: random noise
+of up to ±¼ table step). That would bake in noise and make output differ run
+to run. grmono passes rawler a copy with the table's count zeroed and
+applies the exact lookup itself.
+
+**BlackLevelDeltaH/V**, which the design didn't mention, are folded into the
+per-position black levels as averages by row and column parity. A warning
+is raised if they vary by more than half a DN.
+
+**AsShotNeutral missing**: assumed (1, 1, 1), with a warning.
+
+**DefaultCrop in merge 4**: halved, keeping only whole output pixels inside
+the original crop (origin rounded up, far edge rounded down).
+
+**DNG versions**: DNGVersion 1.4. DNGBackwardVersion is 1.3 when an opcode
+list is written (opcode lists need it) and 1.1 otherwise.
+
+**Custom weights in file names**: `--weights 1,0.3,0.05` gives
+`…_mono-merge4-w1_0.3_0.05.dng`, so different weightings don't overwrite
+each other.
+
+**CLI extras**: outputs are written to an O_EXCL temporary file and renamed
+into place. Two inputs mapping to one output name in a single run are
+reported as a failure instead of overwriting each other. Decoder panics are
+caught per file.
+
+**Hostile input**: the TIFF reader caps IFD count, nesting, entry count and
+total copied tag bytes. Images over 400M photosites are refused before
+allocation. Non-finite crops are ignored.
+
+### Not yet verified
+
+These need real files or tools that weren't available while building:
+
+- Step 0 on real GR IV DNGs: run the `inspect` example on 2–3 files,
+  including a high-ISO and a portrait shot.
+- `dng_validate` on each kind of output: merge 4, pixel, and with an
+  OpcodeList3.
+- Lightroom, and Photos in a throwaway library. Apple's ImageIO (the engine
+  behind Photos and Quick Look) does open the synthetic outputs and honours
+  their crop.
+- The rawler path on real compressed data. It is only tested on
+  uncompressed files, where it matches the native decoder exactly.
+- The by-eye blown-sky check in pixel mode.
