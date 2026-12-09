@@ -56,7 +56,9 @@ def _hp(a):
 def false_detail(out, truth) -> float:
     """Fine-scale energy the output has beyond the truth's; lower is better."""
     ho, ht = np.abs(_crop(_hp(out))), np.abs(_crop(_hp(truth)))
-    denom = np.sum(ht**2)
+    # Floor: a scene with almost no fine detail is scored against 0.1% of its
+    # signal, so a nearly flat truth doesn't divide by ~0.
+    denom = max(np.sum(ht**2), 1e-6 * np.sum(_crop(truth) ** 2))
     return float(np.sum(np.maximum(ho - ht, 0) ** 2) / denom) if denom > 0 else 0.0
 
 

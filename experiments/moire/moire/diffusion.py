@@ -20,6 +20,9 @@ from .compose import apply_clip_rule, blocks_of, compose, wb_gains
 
 BINOMIAL3 = np.array([1.0, 2.0, 1.0]) / 4
 DT = 0.2
+KAPPA_MULT = 2.0  # kappa = this times the median hue gradient
+ITERS = 50
+OUTER = 3
 
 
 def conductance(c1, c2, kappa=None):
@@ -27,7 +30,7 @@ def conductance(c1, c2, kappa=None):
     gy2, gx2 = np.gradient(c2)
     e = gy1**2 + gx1**2 + gy2**2 + gx2**2
     if kappa is None:
-        kappa = 2 * np.sqrt(np.median(e)) + 1e-6
+        kappa = KAPPA_MULT * np.sqrt(np.median(e)) + 1e-6
     return 1 / (1 + e / kappa**2), kappa
 
 
@@ -63,8 +66,10 @@ def seed_ratios(cfa: Cfa, seed: str):
     return C1 / Ls, C2 / Ls
 
 
-def diffuse_carriers(cfa: Cfa, seed: str = "A", iters: int = 50, kappa=None, outer: int = 3):
+def diffuse_carriers(cfa: Cfa, seed: str = "A", iters: int | None = None, kappa=None, outer: int | None = None):
     """(C1, C2, L) with edge-aware diffused ratios."""
+    iters = ITERS if iters is None else iters
+    outer = OUTER if outer is None else outer
     u = wb_domain(cfa)
     ok = ~blocks_of(cfa.clipped)
     s1, _ = carriers(cfa.pattern, u.shape)

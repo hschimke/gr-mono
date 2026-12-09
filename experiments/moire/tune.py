@@ -1,0 +1,92 @@
+"""Tune B, C and D on the training seeds (0 and 1) only; the benchmark
+reports on seeds 2-4. Objective: mean PSNR over scenes and noise levels, on
+256x256 centre crops. Writes results/tuning.csv and prints the winners."""
+from __future__ import annotations
+
+import csv
+import itertools
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+from moire import dehum, diffusion, variational
+from moire.metrics import false_detail, psnr
+from moire.scenes import NEUTRAL, SCENES, mosaic
+
+RGGB = np.array([[0, 1], [1, 2]])
+OUT = Path(__file__).parent / "results"
+
+
+def cases(seeds, isos, n=256):
+    for name, fn in SCENES.items():
+        for seed in seeds:
+            rgb = fn(seed)
+            o = (rgb.shape[0] - n) // 2
+            rgb = rgb[o:o + n, o:o + n]
+            for iso in isos:
+                yield name, seed, iso, mosaic(rgb, RGGB, NEUTRAL, np.ones(3), iso, 100 + seed)
+
+
+def score(method, cs):
+    ps, fds = [], []
+    for *_, (cfa, t) in cs:
+        o = method(cfa)
+        ps.append(psnr(o, t)); fds.append(false_detail(o, t))
+    return float(np.mean(ps)), float(np.mean(fds))
+
+
+def sweep(label, module, grid, method, cs, writer):
+    best = None
+    keys = list(grid)
+    for vals in itertools.product(*grid.values()):
+        for k, v in zip(keys, vals):
+            setattr(module, k, v)
+        t0 = time.time()
+        p, fd = score(method, cs)
+        row = {"method": label, **dict(zip(keys, vals)), "psnr": round(p, 3), "fd": round(fd, 4),
+               "seconds": round(time.time() - t0, 1)}
+        writer.writerow([label, repr(dict(zip(keys, vals))), row["psnr"], row["fd"], row["seconds"]])
+        print(row, flush=True)
+        if best is None or p > best[0]:
+            best = (p, dict(zip(keys, vals)))
+    for k, v in best[1].items():
+        setattr(module, k, v)
+    print(f"BEST {label}: {best}", flush=True)
+    return best
+
+
+def main():
+    OUT.mkdir(exist_ok=True)
+    which = sys.argv[1:] or ["D", "B", "C"]
+    from params import apply_tuned
+    apply_tuned()
+    cs = list(cases((0, 1), (None, 400)))
+    with open(OUT / "tuning.csv", "a", newline="") as f:
+        w = csv.writer(f)
+        if "D" in which:
+            sweep("D_dehum", dehum, {"Q_L": [0.05, 0.5, 5.0], "Q_K": [1e-6, 1e-5, 1e-4],
+                                     "JUMP_TAU": [9.0, 25.0], "FALLBACK_VAR": [4e-3, 4e-2, 1e9]},
+                  dehum.dehum_method, cs, w)
+        if "B" in which:
+            sweep("B_diffusion", diffusion, {"ITERS": [20, 50, 120], "KAPPA_MULT": [1.0, 2.0, 4.0],
+                                             "OUTER": [1, 3]},
+                  diffusion.diffusion_method, cs, w)
+        if "D2" in which:  # extension: Q_K hit the top of the first grid
+            sweep("D_dehum", dehum, {"Q_L": [0.01, 0.05], "Q_K": [1e-4, 1e-3, 1e-2],
+                                     "JUMP_TAU": [25.0, 64.0], "FALLBACK_VAR": [4e-3, 1e9]},
+                  dehum.dehum_method, cs, w)
+        if "B2" in which:  # extension: ITERS and KAPPA_MULT hit the bottom
+            sweep("B_diffusion", diffusion, {"ITERS": [5, 10, 20], "KAPPA_MULT": [0.25, 0.5, 1.0],
+                                             "OUTER": [1]},
+                  diffusion.diffusion_method, cs, w)
+        if "C" in which:
+            small = list(cases((0,), (None, 400), n=160))
+            sweep("C_variational", variational, {"LAM_TV": [1e-4, 1e-3, 1e-2], "MU_C": [1e-4, 1e-3, 1e-2]},
+                  lambda c: variational.variational_method(c, variational.LAM_TV, variational.MU_C, 150),
+                  small, w)
+
+
+if __name__ == "__main__":
+    main()

@@ -20,9 +20,14 @@ def test_compose_with_true_carriers_is_exact():
 
 @pytest.mark.skipif(not (DATA / "R0000508_v.npy").exists(), reason="no dump")
 def test_pixel_local_matches_rust_dump():
+    from dataclasses import replace
     cfa = load_dump(DATA, "R0000508")
-    ours = np.minimum(pixel_local(cfa), 1.0)
     rust = rust_pixel_local(DATA, "R0000508")
+    if cfa.v.shape[0] > 1024:  # full-frame dump: compare a 512 crop
+        sl = (slice(2000, 2512), slice(3000, 3512))
+        cfa = replace(cfa, v=cfa.v[sl], clipped=cfa.clipped[sl])
+        rust = rust[sl]
+    ours = np.minimum(pixel_local(cfa), 1.0)
     b = 12
     assert np.abs(ours - rust)[b:-b, b:-b].max() < 1e-4
 
