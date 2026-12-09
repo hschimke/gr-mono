@@ -122,7 +122,7 @@ PSNR by noise level:
 | Gain 400 (heavy) | bilinear 29.7 | B 29.5 | 24.9 |
 
 Under heavy noise pixel-local multiplies noise on weak channels, and every
-method built here beats it by 3.2–4.8 dB.
+method built here beats it by 3.2–4.5 dB.
 
 ### What each rung added
 
