@@ -24,7 +24,7 @@ impl MonoImage {
 
 /// Runs `f(row_index, row)` over every output row, on threads when the
 /// `parallel` feature is on.
-fn for_each_row(data: &mut [f32], width: usize, f: impl Fn(usize, &mut [f32]) + Sync + Send) {
+fn for_each_row<T: Send>(data: &mut [T], width: usize, f: impl Fn(usize, &mut [T]) + Sync + Send) {
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;
@@ -147,27 +147,68 @@ pub const LOCAL_GAIN_SIGMA: f32 = 2.0;
 /// white-balance gains.
 const LOCAL_GAIN_FLOOR: f32 = 1.0 / 4096.0;
 
+/// How alike a neighbour's colour must be to this block's for it to lend
+/// its gains: the Gaussian sigma of the difference in log colour ratios,
+/// roughly a 30% difference in a channel's share of the light. Tighter
+/// follows colour edges more closely, but noise and fine detail then read as
+/// colour, and photosite detail is lost.
+const COLOUR_SIGMA: f32 = 0.3;
+
+/// Neighbours are compared by their colour smoothed over this many blocks,
+/// so their own fine detail and noise don't count as colour.
+const COLOUR_GUIDE_SIGMA: f32 = 1.5;
+
+/// Added to signal before taking colour ratios (on the 0..1 scale), so the
+/// colour of near-black blocks, which is mostly noise, reads as neutral.
+const COLOUR_FLOOR: f32 = 0.002;
+
+/// A photosite whose local gain is this many times its white-balance gain
+/// starts fading towards its block's merge 4 value, and has fully faded at
+/// [`GAIN_FADE_END`]. Such a site saw almost none of the light around it
+/// (blue next to a red lamp): its value is mostly noise, and a gain of 20 or
+/// more turns that noise into black and white dots.
+const GAIN_FADE_START: f32 = 4.0;
+const GAIN_FADE_END: f32 = 8.0;
+
 /// Pixel by pixel with local gains: one grey pixel per photosite, with no
 /// filter grid.
 ///
-/// Two passes. The first computes merge 4 (`m`) and each 2×2 position's
-/// photosites (`v_p`) on the block grid. Each is smoothed with a Gaussian
-/// ([`LOCAL_GAIN_SIGMA`]) that skips blocks with a clipped photosite, so
-/// blown highlights don't pull on their surroundings. The ratio gives each
-/// position a gain field that varies slowly across the frame:
-/// `k_p = G(m) / G(v_p)`. Where `G(v_p)` is near zero (within about
-/// [`LOCAL_GAIN_FLOOR`]) the gain fades to `g_p`, the camera's
-/// white-balance gain, rather than dividing noise by noise. The second pass
-/// multiplies every photosite by its own gain: `p = min(1, k_p·v)`, except
-/// in blocks with a clipped photosite, whose four sites all take merge 4's
-/// value: with one channel blown the colour is unknown, and borrowed gains
-/// would leave a grid inside coloured lights.
+/// Neighbours set each photosite's gain, never its value or detail. On the
+/// 2×2 block grid:
 ///
-/// Fine detail still comes from each photosite alone; neighbours only set
-/// the smooth gain. In an area of even colour every site reads merge 4's
-/// value, so the grid is gone and tones match merge 4, filter weights
-/// included. This is the one mode that uses neighbouring photosites: it
-/// assumes colour changes more slowly than brightness, as demosaicing does.
+/// 1. Merge 4 before its clamp (`m`), and each position's photosites
+///    (`v_p`). Blocks with a clipped photosite are left out of everything
+///    below, so blown highlights don't pull on their surroundings.
+/// 2. Each block's colour: `ln((v_p + f) / (m + f))` for the four
+///    positions, with a small floor `f` ([`COLOUR_FLOOR`]). Each block is
+///    compared by its own colour; neighbours by theirs smoothed
+///    ([`COLOUR_GUIDE_SIGMA`]). Smoothing equally, not weighted by
+///    brightness, keeps a bright area from setting the colour of the dark
+///    blocks next to it.
+/// 3. Each position's gain, `k_p = Σw·m / Σw·v_p`, over a Gaussian
+///    neighbourhood ([`LOCAL_GAIN_SIGMA`]) in which each neighbour's weight
+///    also falls with how different its colour is ([`COLOUR_SIGMA`]). Gains
+///    are borrowed only from blocks of similar colour, so a dark block next
+///    to a bright one of another colour isn't given the bright side's
+///    gains, which left a dotted fringe along colour edges. The block itself
+///    is left out of its own sums: its gain comes only from its neighbours,
+///    so its photosites' detail can't normalise itself away. (Only if every
+///    neighbour is clipped or outside the frame does it use its own.) Where
+///    the sum of `v_p` is near zero ([`LOCAL_GAIN_FLOOR`]) the gain fades to
+///    `g_p`, the camera's white-balance gain, rather than dividing noise by
+///    noise.
+///
+/// Every photosite then becomes `p = min(1, k_p·v)`. Two cases use the
+/// block's own merge 4 value instead, which comes from its four photosites
+/// and nothing else. A block with a clipped photosite has lost its colour,
+/// so all four of its sites take it. A site whose gain is far above its
+/// white-balance gain ([`GAIN_FADE_START`]) saw almost none of the light, so
+/// it fades towards it.
+///
+/// In an area of even colour every site reads merge 4's value, so the grid
+/// is gone and tones match merge 4, filter weights included. This is the
+/// one mode that uses neighbouring photosites: it assumes colour changes
+/// more slowly than brightness, as demosaicing does.
 pub fn pixel_local(cfa: &CfaImage, weights: Weights) -> MonoImage {
     let (bw, bh) = (cfa.width / 2, cfa.height / 2);
     let blocks = bw * bh;
@@ -178,7 +219,7 @@ pub fn pixel_local(cfa: &CfaImage, weights: Weights) -> MonoImage {
     let share = merge4_shares(cfa, weights);
     let mut v = [(); 4].map(|_| vec![0f32; blocks]);
     let mut m = vec![0f32; blocks];
-    let mut ok = vec![1f32; blocks];
+    let mut ok = vec![true; blocks];
     for y in 0..bh {
         for x in 0..bw {
             let i = y * bw + x;
@@ -186,46 +227,108 @@ pub fn pixel_local(cfa: &CfaImage, weights: Weights) -> MonoImage {
                 let (r, c) = (p / 2, p % 2);
                 let s = cfa.samples[(2 * y + r) * cfa.width + 2 * x + c] as f32;
                 if s >= cfa.white {
-                    ok[i] = 0.0;
+                    ok[i] = false;
                 }
                 vp[i] = (s - cfa.black[r][c]) * scales[r][c];
                 m[i] += share[r][c] * vp[i];
             }
         }
     }
-
-    let smooth = |a: &[f32]| -> Vec<f32> {
-        let masked: Vec<f32> = a.iter().zip(&ok).map(|(a, w)| a * w).collect();
-        blur(&masked, bw, bh, LOCAL_GAIN_SIGMA)
+    // Clipped blocks count as zero signal with zero weight.
+    let mask = |a: &[f32]| -> Vec<f32> {
+        a.iter()
+            .zip(&ok)
+            .map(|(&a, &ok)| if ok { a } else { 0.0 })
+            .collect()
     };
-    let num = smooth(&m);
-    let max = cfa.neutral.iter().copied().fold(f32::MIN, f32::max);
-    let eps = LOCAL_GAIN_FLOOR;
-    let gains: Vec<Vec<f32>> = v
-        .iter()
-        .enumerate()
-        .map(|(p, vp)| {
-            let g = max / cfa.neutral[cfa.pattern[p / 2][p % 2].index()];
-            smooth(vp)
-                .iter()
-                .zip(&num)
-                .map(|(&d, &n)| {
-                    // Trust the ratio where the position saw clear signal;
-                    // fade to the white-balance gain where it saw almost none.
-                    if d <= 0.0 {
-                        return g;
-                    }
-                    let trust = d * d / (d * d + eps * eps);
-                    trust * (n.max(0.0) / d) + (1.0 - trust) * g
-                })
-                .collect()
-        })
+    let m_ok = mask(&m);
+    let v_ok = v.each_ref().map(|vp| mask(vp));
+
+    // Each block's own colour, as log ratios to merge 4, and the same
+    // smoothed over unclipped blocks: what neighbours are compared by.
+    let f = COLOUR_FLOOR;
+    let own: [Vec<f32>; 4] = [0, 1, 2, 3].map(|p| {
+        (0..blocks)
+            .map(|i| ((v[p][i].max(0.0) + f) / (m[i].max(0.0) + f)).ln())
+            .collect()
+    });
+    let colour: Vec<[f32; 4]> = {
+        let weight = blur(&mask(&vec![1.0; blocks]), bw, bh, COLOUR_GUIDE_SIGMA);
+        let smooth = own
+            .each_ref()
+            .map(|l| blur(&mask(l), bw, bh, COLOUR_GUIDE_SIGMA));
+        (0..blocks)
+            .map(|i| {
+                let w = weight[i];
+                [0, 1, 2, 3].map(|p| if w > 0.0 { smooth[p][i] / w } else { 0.0 })
+            })
+            .collect()
+    };
+    // Merge 4 and the four positions together per block, for the gain pass.
+    let signal: Vec<[f32; 5]> = (0..blocks)
+        .map(|i| [m_ok[i], v_ok[0][i], v_ok[1][i], v_ok[2][i], v_ok[3][i]])
         .collect();
 
-    // Pass 2: every photosite times its own gain. Sites past the last whole
+    // Pass 2: gains, from neighbours of similar colour.
+    let max = cfa.neutral.iter().copied().fold(f32::MIN, f32::max);
+    let wb = [0, 1, 2, 3].map(|p| max / cfa.neutral[cfa.pattern[p / 2][p % 2].index()]);
+    let reach = (3.0 * LOCAL_GAIN_SIGMA).ceil() as isize;
+    let taps: Vec<(isize, isize, f32)> = (-reach..=reach)
+        .flat_map(|dy| (-reach..=reach).map(move |dx| (dy, dx)))
+        .map(|(dy, dx)| {
+            let d2 = (dy * dy + dx * dx) as f32;
+            (
+                dy,
+                dx,
+                (-d2 / (2.0 * LOCAL_GAIN_SIGMA * LOCAL_GAIN_SIGMA)).exp(),
+            )
+        })
+        // Leave out the block itself: neighbours set its gain.
+        .filter(|&(dy, dx, w)| w >= 1e-3 && (dy, dx) != (0, 0))
+        .collect();
+    let colour_k = 1.0 / (2.0 * COLOUR_SIGMA * COLOUR_SIGMA);
+    // Per block and position: the gain, and how far to fade to merge 4.
+    let mut gains = vec![([0f32; 4], [0f32; 4]); blocks];
+    for_each_row(&mut gains, bw, |y, row| {
+        for (x, (k, fade)) in row.iter_mut().enumerate() {
+            let i = y * bw + x;
+            let here = [0, 1, 2, 3].map(|p| own[p][i]);
+            let (mut sum_w, mut sum) = (0f32, [0f32; 5]);
+            for &(dy, dx, spatial) in &taps {
+                let (yy, xx) = (y as isize + dy, x as isize + dx);
+                if yy < 0 || xx < 0 || yy >= bh as isize || xx >= bw as isize {
+                    continue;
+                }
+                let j = yy as usize * bw + xx as usize;
+                if !ok[j] {
+                    continue;
+                }
+                let there = colour[j];
+                let d2: f32 = (0..4).map(|p| (there[p] - here[p]).powi(2)).sum();
+                let w = spatial * (-d2 * colour_k).exp();
+                sum_w += w;
+                for (s, &a) in sum.iter_mut().zip(&signal[j]) {
+                    *s += w * a;
+                }
+            }
+            if sum_w <= 0.0 {
+                // No usable neighbour: the block's own colour, if it has one.
+                sum = signal[i];
+                sum_w = 1.0;
+            }
+            for p in 0..4 {
+                let (d, num) = (sum[p + 1] / sum_w, sum[0] / sum_w);
+                k[p] = ratio_gain(d, num, wb[p]);
+                fade[p] = weak_fade(d, num, wb[p]);
+            }
+        }
+    });
+
+    // Pass 3: every photosite times its own gain. Sites past the last whole
     // block (odd sizes) borrow the nearest block's gain. A block with a
     // clipped photosite has lost its colour, so no gain can be trusted
-    // there: all four sites take merge 4's value instead.
+    // there: all four sites take merge 4's value instead, and a site with a
+    // gain far above its white-balance gain fades towards it.
     let width = cfa.width;
     let mut data = vec![0f32; width * cfa.height];
     for_each_row(&mut data, width, |r, out| {
@@ -234,14 +337,20 @@ pub fn pixel_local(cfa: &CfaImage, weights: Weights) -> MonoImage {
         for (c, o) in out.iter_mut().enumerate() {
             let bx = (c / 2).min(bw - 1);
             let i = by * bw + bx;
-            if ok[i] == 0.0 {
+            if !ok[i] {
                 *o = m[i].min(1.0);
                 continue;
             }
-            let k = gains[(r % 2) * 2 + c % 2][i];
+            let p = (r % 2) * 2 + c % 2;
+            let (k, fade) = (gains[i].0[p], gains[i].1[p]);
             // Divide, as pixel mode does, so a site at white gives exactly 1.
             let val = (cfa.samples[r * width + c] as f32 - b[c % 2]) / (cfa.white - b[c % 2]);
-            *o = (k * val).min(1.0);
+            let own = (k * val).min(1.0);
+            *o = if fade > 0.0 {
+                own + fade * (m[i].min(1.0) - own)
+            } else {
+                own
+            };
         }
     });
     MonoImage {
@@ -249,6 +358,30 @@ pub fn pixel_local(cfa: &CfaImage, weights: Weights) -> MonoImage {
         height: cfa.height,
         data,
     }
+}
+
+/// How far a position should fade towards merge 4 because it saw almost
+/// none of the light: 0 up to a gain of [`GAIN_FADE_START`] times its
+/// white-balance gain `wb`, 1 from [`GAIN_FADE_END`]. The gain is judged with
+/// a floor on both sums, so where everything is near black it reads as `wb`
+/// and nothing fades, but a channel that saw nothing next to bright light
+/// reads as a huge gain.
+fn weak_fade(d: f32, num: f32, wb: f32) -> f32 {
+    let eps = LOCAL_GAIN_FLOOR;
+    let gain = (num.max(0.0) + eps * wb) / (d.max(0.0) + eps);
+    ((gain / wb - GAIN_FADE_START) / (GAIN_FADE_END - GAIN_FADE_START)).clamp(0.0, 1.0)
+}
+
+/// A position's gain from smoothed sums: merge 4 (`num`) over the
+/// position's own signal (`d`), fading to the white-balance gain `wb` where
+/// the position saw almost nothing.
+fn ratio_gain(d: f32, num: f32, wb: f32) -> f32 {
+    if d <= 0.0 {
+        return wb;
+    }
+    let eps = LOCAL_GAIN_FLOOR;
+    let trust = d * d / (d * d + eps * eps);
+    trust * (num.max(0.0) / d) + (1.0 - trust) * wb
 }
 
 /// Separable Gaussian blur of a `w`×`h` plane. Near the edges the kernel is
@@ -582,6 +715,69 @@ mod tests {
                     let d = (b.at(r, c) - a.at(r, c)).abs();
                     assert!(d < jump / 10.0, "({r},{c}) moved {d}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn pixel_local_has_no_fringe_along_colour_edges() {
+        // Left: bright pale blue, like jeans in sun. Right: dark saturated
+        // red, like a shaded red bush. Brightness-weighted gains used to give
+        // the dark side the bright side's gains: a dotted fringe.
+        let cfa = mosaic(64, 16, RGGB, BLACK, DAYLIGHT, |_, c, color| {
+            match (c < 32, color) {
+                (true, Red) => 0.35,
+                (true, Green) => 0.55,
+                (true, Blue) => 0.7,
+                (false, Red) => 0.06,
+                (false, Green) => 0.012,
+                (false, Blue) => 0.008,
+            }
+        });
+        let out = pixel_local(&cfa, Weights::NONE);
+        let m = merge4(&cfa, Weights::NONE);
+        // Every photosite on either side, right up to the edge, reads its
+        // block's merge 4 tone.
+        for r in 0..16 {
+            for c in 0..64 {
+                let (v, want) = (out.at(r, c), m.at(r / 2, c / 2));
+                assert!(
+                    (v - want).abs() < 0.03 * want,
+                    "({r},{c}) = {v}, merge 4 = {want}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pixel_local_weak_channel_noise_does_not_become_dots() {
+        // A deep red lamp: blue sites see almost nothing, and their noise
+        // swings either side of black. Their local gain is huge.
+        let mut cfa = mosaic(32, 32, RGGB, BLACK, DAYLIGHT, |_, _, c| match c {
+            Red => 0.5,
+            Green => 0.02,
+            Blue => 0.0,
+        });
+        for r in (1..32).step_by(2) {
+            for c in (1..32).step_by(2) {
+                // ±12 DN of noise on every blue site.
+                let s = &mut cfa.samples[r * 32 + c];
+                *s = if (r / 2 + c / 2) % 2 == 0 {
+                    *s + 12
+                } else {
+                    *s - 12
+                };
+            }
+        }
+        let out = pixel_local(&cfa, Weights::NONE);
+        let m = merge4(&cfa, Weights::NONE);
+        for r in (1..32).step_by(2) {
+            for c in (1..32).step_by(2) {
+                let (v, want) = (out.at(r, c), m.at(r / 2, c / 2));
+                assert!(
+                    (v - want).abs() < 0.01,
+                    "blue ({r},{c}) = {v}, merge 4 = {want}"
+                );
             }
         }
     }

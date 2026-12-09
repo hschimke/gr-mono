@@ -27,22 +27,22 @@ grmono [OPTIONS] <INPUT>...
   --weights <R,G,B>         custom channel weights (overrides --filter)
   --out-dir <DIR>           where to write             [default: next to input]
   --overwrite               replace existing outputs   [default: skip them]
-  --compress                lossless JPEG pixel data   [default: uncompressed]
+  --uncompressed            store pixels uncompressed  [default: lossless JPEG]
 ```
 
 - **merge4**: one pixel per 2×2 block. About 6.5MP, clean tones, no grid.
 - **pixel**: one pixel per photosite. Full 26MP, with a filter grid on
   saturated colours.
-- **pixel-local**: one pixel per photosite, each scaled by a gain that
-  varies slowly across the frame. Full 26MP, no grid, and the same tones as
-  merge 4. It is the one mode that looks at neighbouring photosites, which
-  only set the gains: see the
+- **pixel-local**: one pixel per photosite, each scaled by a gain taken
+  from neighbouring photosites of similar colour. Full 26MP, no grid, and
+  the same tones as merge 4. It is the one mode that looks at neighbouring
+  photosites, which only set the gains: see the
   [design](docs/design.md#pixel-with-local-gains).
 
-`--compress` stores the pixels with lossless JPEG, as the camera does. Files
-come out at about 68% of the size in merge 4 and 65–71% in the full-size
-modes, with identical values. It needs the `rawler` feature, which the CLI
-always has.
+Pixels are stored with lossless JPEG, as the camera does; `--uncompressed`
+turns that off. Compressed files come out at about 68% of the size in
+merge 4 and 65–71% in the full-size modes, with identical values. It needs
+the `rawler` feature, which the CLI always has.
 
 Outputs are named `<stem>_mono-<mode>[-<filter>].dng`. Originals are never
 modified. Folders are scanned at the top level only. Already-mono DNGs,

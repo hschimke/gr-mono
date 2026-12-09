@@ -55,9 +55,14 @@ struct Cli {
     #[arg(long)]
     overwrite: bool,
 
-    /// Store pixels with lossless JPEG, as the camera does: files about 30%
-    /// smaller, with identical values.
+    /// Store pixels uncompressed instead of with lossless JPEG. Lossless
+    /// JPEG, as the camera uses, is the default: files about 30% smaller,
+    /// with identical values.
     #[arg(long)]
+    uncompressed: bool,
+
+    /// Lossless JPEG output. The default now; kept so older scripts still run.
+    #[arg(long, hide = true, conflicts_with = "uncompressed")]
     compress: bool,
 }
 
@@ -125,10 +130,10 @@ impl Plan {
             options: Options {
                 mode,
                 weights,
-                compression: if cli.compress {
-                    Compression::LosslessJpeg
-                } else {
+                compression: if cli.uncompressed {
                     Compression::None
+                } else {
+                    Compression::LosslessJpeg
                 },
             },
             suffix,
@@ -367,10 +372,21 @@ mod tests {
     }
 
     #[test]
-    fn compress_sets_lossless_jpeg_and_keeps_the_name() {
-        let p = plan(&["--compress"]);
+    fn lossless_jpeg_is_the_default_and_keeps_the_name() {
+        let p = plan(&[]);
         assert_eq!(p.options.compression, Compression::LosslessJpeg);
-        assert_eq!(plan(&[]).options.compression, Compression::None);
+        assert_eq!(
+            plan(&["--compress"]).options.compression,
+            Compression::LosslessJpeg
+        );
+        assert_eq!(
+            plan(&["--uncompressed"]).options.compression,
+            Compression::None
+        );
+        assert_eq!(
+            plan(&["--uncompressed"]).output_for(Path::new("/p/R1.DNG")),
+            Path::new("/p/R1_mono-merge4.dng")
+        );
         assert_eq!(
             p.output_for(Path::new("/p/R1.DNG")),
             Path::new("/p/R1_mono-merge4.dng")
