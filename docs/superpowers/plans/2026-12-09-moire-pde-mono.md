@@ -208,8 +208,8 @@ Algorithm (the design calls this an adaptive, direction-aware Dubois-style metho
 - [ ] **Step 1:** Write the tests:
   - `test_flat_colour_exact`.
   - `test_neutral_detail_passes_luminance`: on `neutral_detail` without noise, `band_retention['high'] > 0.95`.
-  - `test_beats_pixel_local_on_colour_edges_psnr` is NOT a test; it is a benchmark result. Leave it out.
   - `test_grid_small_on_text_on_colour`: grid < 0.5.
+  - Whether A beats pixel-local is a benchmark result, not a test.
 - [ ] **Step 2–4:** Run (FAIL), implement, run (PASS, including the invariants). **Step 5:** Commit.
 
 ### Task 7: D, de-humming with a Kalman smoother
