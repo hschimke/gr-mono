@@ -62,7 +62,9 @@ def _tv(fields, eps):
     return total, acc
 
 
-def solve(cfa: Cfa, lam=LAM_TV, mu=MU_C, iters: int = 300):
+def solve(cfa: Cfa, lam=None, mu=None, iters: int = 300):
+    lam = LAM_TV if lam is None else lam
+    mu = MU_C if mu is None else mu
     u = wb_domain(cfa)
     g = wb_gains(cfa)[colour_map(cfa.pattern, u.shape)]
     s1, s2 = carriers(cfa.pattern, u.shape)
@@ -110,7 +112,7 @@ def solve(cfa: Cfa, lam=LAM_TV, mu=MU_C, iters: int = 300):
     return x[0], x[1], x[2], energies
 
 
-def variational_method(cfa: Cfa, lam=LAM_TV, mu=MU_C, iters: int = 300) -> np.ndarray:
+def variational_method(cfa: Cfa, lam=None, mu=None, iters: int = 300) -> np.ndarray:
     L, c1, c2, _ = solve(cfa, lam, mu, iters)
     ch = np.stack([L * (1 + c1 + c2), L * (1 - c1), L * (1 + c1 - c2)])
     w = cfa.weights / wb_gains(cfa)

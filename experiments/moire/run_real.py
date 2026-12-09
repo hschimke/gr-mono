@@ -115,7 +115,13 @@ def main():
                 im = to_png(o[show], expo)
                 tiles.append((name, im))
                 print(stem, cname, name, f"grid {rows[-1][5]:.3f}", f"{dt:.1f}s", flush=True)
-            sheet(tiles, OUT / f"{stem}_{cname}_sheet.png")
+            if only == set(METHODS):
+                sheet(tiles, OUT / f"{stem}_{cname}_sheet.png")
+    if only != set(METHODS) and (OUT / "real.csv").exists():
+        # Partial run: replace just these methods' rows; sheets stay as they are.
+        with open(OUT / "real.csv") as f:
+            old = [r for r in list(csv.reader(f))[1:] if r[4] not in only]
+        rows = old + rows
     with open(OUT / "real.csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["stem", "crop", "y", "x", "method", "grid", "seconds"])

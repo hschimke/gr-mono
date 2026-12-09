@@ -29,7 +29,20 @@ def cases(seeds, isos, n=256):
                 yield name, seed, iso, mosaic(rgb, RGGB, NEUTRAL, np.ones(3), iso, 100 + seed)
 
 
+def _c_case(args):
+    from params import apply_tuned
+    apply_tuned()  # B's tuned settings seed C in worker processes too
+    lam, mu, (cfa, t) = args
+    o = variational.variational_method(cfa, lam, mu, 300)
+    return psnr(o, t), false_detail(o, t)
+
+
 def score(method, cs):
+    if method == "C300":  # same iterations as the benchmark, in parallel
+        from multiprocessing import Pool
+        with Pool(10) as pool:
+            res = pool.map(_c_case, [(variational.LAM_TV, variational.MU_C, c[-1]) for c in cs])
+        return float(np.mean([r[0] for r in res])), float(np.mean([r[1] for r in res]))
     ps, fds = [], []
     for *_, (cfa, t) in cs:
         o = method(cfa)
@@ -66,8 +79,8 @@ def main():
     with open(OUT / "tuning.csv", "a", newline="") as f:
         w = csv.writer(f)
         if "D" in which:
-            sweep("D_dehum", dehum, {"Q_L": [0.05, 0.5, 5.0], "Q_K": [1e-6, 1e-5, 1e-4],
-                                     "JUMP_TAU": [9.0, 25.0], "FALLBACK_VAR": [4e-3, 4e-2, 1e9]},
+            sweep("D_dehum", dehum, {"Q_L": [0.01, 0.05, 0.5], "Q_K": [1e-5, 1e-4, 1e-3, 1e-2],
+                                     "JUMP_TAU": [25.0, 64.0, 1e9], "FALLBACK_VAR": [1e-3, 4e-3, 4e-2, 1e9]},
                   dehum.dehum_method, cs, w)
         if "B" in which:
             sweep("B_diffusion", diffusion, {"ITERS": [20, 50, 120], "KAPPA_MULT": [1.0, 2.0, 4.0],
@@ -82,10 +95,9 @@ def main():
                                              "OUTER": [1]},
                   diffusion.diffusion_method, cs, w)
         if "C" in which:
-            small = list(cases((0,), (None, 400), n=160))
+            # Same crops, seeds and iteration count as the benchmark uses.
             sweep("C_variational", variational, {"LAM_TV": [1e-4, 1e-3, 1e-2], "MU_C": [1e-4, 1e-3, 1e-2]},
-                  lambda c: variational.variational_method(c, variational.LAM_TV, variational.MU_C, 150),
-                  small, w)
+                  "C300", cs, w)
 
 
 if __name__ == "__main__":

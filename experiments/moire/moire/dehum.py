@@ -184,7 +184,8 @@ def dehum_carriers(cfa: Cfa):
     return (Ru - 2 * Gu + Bu) / 4, (Ru - Bu) / 2, var
 
 
-def dehum_method(cfa: Cfa, fallback_var: float = FALLBACK_VAR) -> np.ndarray:
+def dehum_method(cfa: Cfa, fallback_var: float | None = None) -> np.ndarray:
+    fallback_var = FALLBACK_VAR if fallback_var is None else fallback_var
     logs, var, _ = dehum_channels(cfa)
     g = wb_gains(cfa)
     w = cfa.weights / g
