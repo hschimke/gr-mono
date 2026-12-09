@@ -250,3 +250,15 @@ fn a_non_dng_file_named_directly_says_how_to_convert_it() {
     assert!(!out.status.success(), "{log}");
     assert!(log.contains("convert it to DNG first"), "{log}");
 }
+
+#[test]
+fn a_raf_named_directly_says_how_to_convert_it() {
+    // Fujifilm's RAF isn't TIFF at all, unlike CR2.
+    let dir = scratch("named-raf");
+    let path = dir.join("DSCF0001.RAF");
+    fs::write(&path, b"FUJIFILMCCD-RAW 0201FF383501").unwrap();
+    let out = grmono(&[path.to_str().unwrap()]);
+    let log = text(&out);
+    assert!(!out.status.success(), "{log}");
+    assert!(log.contains("convert it to DNG first"), "{log}");
+}

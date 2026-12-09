@@ -295,7 +295,10 @@ fn convert_one(
         Err(Error::AlreadyMonochrome) => {
             return Ok(Outcome::Skipped("already a monochrome DNG".into()))
         }
-        Err(Error::NotDng) => {
+        Err(Error::NotTiff) if non_dng_raw(input).is_none() => {
+            return Err(Error::NotTiff.to_string())
+        }
+        Err(Error::NotDng | Error::NotTiff) => {
             return Err(
                 "not a DNG file; convert it to DNG first, for example with Adobe DNG Converter"
                     .into(),
