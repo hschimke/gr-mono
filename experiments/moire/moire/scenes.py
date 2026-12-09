@@ -124,6 +124,128 @@ def neutral_detail(seed: int) -> np.ndarray:
     return _down(_cam(np.repeat(lum[..., None], 3, 2)))
 
 
+# --- Scenes with repetition (the self-burst experiment) ---------------------
+# Periods are deliberately odd or fractional in photosites, so copies of a
+# patch were sampled through different colour filters.
+
+
+def _stamp(seed: int, ph: int, pw: int) -> np.ndarray:
+    """Fine band-limited detail tiled with period (ph, pw) output photosites,
+    at 4x: the shared 'stamp' every repeated element carries."""
+    rng = np.random.default_rng(1000 + seed)
+    tile = rng.normal(size=(ph * SS, pw * SS))
+    f = np.hypot(*np.meshgrid(np.fft.fftfreq(ph * SS), np.fft.fftfreq(pw * SS), indexing="ij"))
+    tile = np.real(np.fft.ifft2(np.fft.fft2(tile) * (f < 0.45 / SS)))
+    tile /= np.abs(tile).max()
+    reps = (N * SS // tile.shape[0] + 2, N * SS // tile.shape[1] + 2)
+    return np.tile(tile, reps)
+
+
+def bricks(seed: int) -> np.ndarray:
+    y, x = _grid()
+    rng = np.random.default_rng(seed)
+    bw, bh, mortar = 23.0, 11.0, 1.5             # brick period 23 x 11 photosites
+    row = np.floor(y / bh)
+    xs = x + (row % 2) * bw / 2 + seed * 3.0      # running bond, half-brick offset
+    col = np.floor(xs / bw)
+    in_mortar = (y % bh < mortar) | (xs % bw < mortar)
+    base = np.array([0.62, 0.28, 0.18]) * (1 + 0.2 * (seed % 3))
+    shade = 1 + 0.1 * (rng.random((int(row.max()) + 2, int(col.max()) + 2)) - 0.5) * 2
+    sh = shade[row.astype(int), col.astype(int)]
+    # Detail stamped identically into every brick (brick coordinates).
+    st = _stamp(seed, int(bh), int(bw))
+    by = ((y % bh) * SS).astype(int)
+    bx = ((xs % bw) * SS).astype(int)
+    det = st[by, bx]
+    brick = (sh * (0.75 + 0.25 * det))[..., None] * base
+    out = np.where(in_mortar[..., None], np.array([0.55, 0.53, 0.5]), brick)
+    return _down(_cam(np.clip(out, 0.01, 1)))
+
+
+def text_page(seed: int) -> np.ndarray:
+    n = N * SS
+    y, x = _grid()
+    page = np.array([0.92, 0.88, 0.78])
+    t = _text_layer(seed, n)[..., None]
+    line = np.floor(y / 9.0)
+    ink = np.where(((line + seed) % 3 == 0)[..., None], _hue(((line * 0.37) % 1)[..., None][..., 0]) * 0.6,
+                   np.array([0.08, 0.08, 0.1]))
+    return _down(_cam(page * (1 - t) + ink * t))
+
+
+def weave(seed: int) -> np.ndarray:
+    y, x = _grid()
+    p = 1.55 + 0.05 * seed                          # thread pitch; weave period ~3.1 photosites
+    ix, iy = np.floor(x / p), np.floor(y / p)
+    fx, fy = (x / p) % 1, (y / p) % 1
+    warp_on_top = (ix + iy) % 2 == 0
+    a = _hue(np.array((0.05 + 0.3 * seed) % 1))
+    b = _hue(np.array((0.55 + 0.3 * seed) % 1))
+    prof_w = 0.55 + 0.45 * np.sin(np.pi * fx)       # warp runs vertically: shaded across x
+    prof_f = 0.55 + 0.45 * np.sin(np.pi * fy)
+    out = np.where(warp_on_top[..., None], prof_w[..., None] * a, prof_f[..., None] * b)
+    return _down(_cam(out * 0.85))
+
+
+def facade(seed: int) -> np.ndarray:
+    y, x = _grid()
+    rng = np.random.default_rng(seed)
+    wall = np.array([0.7, 0.66, 0.6])
+    out = np.ones(x.shape + (3,)) * wall
+    # Window grid whose period drifts ~1% per window (perspective).
+    def edges(p0):
+        e, pos, p = [], 6.0 + seed, p0
+        while pos < N:
+            e.append((pos, p)); pos += p; p *= 1.01
+        return e
+    palette = [_hue(np.array(t)) * 0.8 for t in (0.0, 0.15, 0.55, 0.7)]
+    for (wy, py) in edges(41.0):
+        for (wx, px) in edges(33.0):
+            w, h = px * 0.62, py * 0.7
+            frame = (x >= wx) & (x < wx + w) & (y >= wy) & (y < wy + h)
+            glass = (x >= wx + 1.5) & (x < wx + w - 1.5) & (y >= wy + 1.5) & (y < wy + h - 1.5)
+            colr = palette[rng.integers(len(palette))]
+            slat = 0.6 + 0.4 * np.cos(2 * np.pi * (y - wy) / 2.5)   # blinds near Nyquist
+            out[frame] = 0.95
+            out[glass] = (slat[glass][:, None] * colr)
+    return _down(_cam(out))
+
+
+def near_repeat(seed: int) -> np.ndarray:
+    """Adversarial: glyphs that look alike but differ (O Q C G 0 D), and a
+    texture whose cells repeat with random per-cell variation."""
+    n = N * SS
+    y, x = _grid()
+    rng = np.random.default_rng(seed)
+    img = Image.new("L", (n, n // 2), 0)
+    d = ImageDraw.Draw(img)
+    font = ImageFont.load_default(size=11 * SS)
+    for r in range(0, n // 2 - 14 * SS, 15 * SS):
+        for c in range(0, n - 10 * SS, 9 * SS):
+            d.text((c, r), "OQCG0D"[rng.integers(6)], fill=255, font=font)
+    t = np.asarray(img, float) / 255
+    top = np.array([0.85, 0.8, 0.7]) * (1 - t[..., None]) + np.array([0.1, 0.12, 0.4]) * t[..., None]
+    st = _stamp(seed, 13, 17)[: n // 2, :n]
+    cell = rng.normal(size=(n // 2 // (13 * SS) + 2, n // (17 * SS) + 2))
+    yy, xx = y[n // 2:] , x[n // 2:]
+    var = cell[((yy - N / 2) // 13).astype(int), (xx // 17).astype(int)]
+    det = st + 0.5 * var * np.sin(2 * np.pi * xx / 5.3 + var)
+    bot = (0.45 + 0.2 * det)[..., None] * np.array([0.3, 0.6, 0.35])
+    return _down(_cam(np.clip(np.concatenate([top, bot], 0), 0.01, 1)))
+
+
+def hue_repeat(seed: int) -> np.ndarray:
+    """Adversarial: one luminance pattern, repeated in two hues (equal raw sum)."""
+    y, x = _grid()
+    st = _stamp(seed, 21, 19)[: N * SS, : N * SS // 2]
+    lum = 0.45 + 0.3 * np.concatenate([st, st], 1)   # right half repeats the left exactly
+    a = _hue(np.array((0.0 + 0.1 * seed) % 1))
+    b = _hue(np.array((0.45 + 0.1 * seed) % 1))
+    a, b = a / (a * NEUTRAL).sum(), b / (b * NEUTRAL).sum()   # equal camera-unit sum
+    col = np.where((x < N / 2)[..., None], a, b)
+    return _down(_cam(lum[..., None] * col))
+
+
 SCENES: dict[str, Callable[[int], np.ndarray]] = {
     "zoneplate_colour": zoneplate_colour,
     "text_on_colour": text_on_colour,
@@ -131,7 +253,17 @@ SCENES: dict[str, Callable[[int], np.ndarray]] = {
     "red_light": red_light,
     "texture": texture,
     "neutral_detail": neutral_detail,
+    "bricks": bricks,
+    "text_page": text_page,
+    "weave": weave,
+    "facade": facade,
+    "near_repeat": near_repeat,
+    "hue_repeat": hue_repeat,
 }
+OLD_SCENES = ("zoneplate_colour", "text_on_colour", "colour_edges", "red_light", "texture", "neutral_detail")
+REPEAT_SCENES = ("bricks", "text_page", "weave", "facade")
+ADVERSARIAL_SCENES = ("near_repeat", "hue_repeat")
+TUNE_SCENES = OLD_SCENES + REPEAT_SCENES
 
 
 def truth_of(rgb: np.ndarray, neutral: np.ndarray, weights: np.ndarray) -> np.ndarray:
