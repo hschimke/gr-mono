@@ -125,9 +125,28 @@ fn out_dir_mode_and_filter_shape_the_name() {
     assert!(grmono(&["--weights", "1,0.5,0", "--out-dir", o, i])
         .status
         .success());
+    let out = grmono(&[
+        "--mode",
+        "pixel-local",
+        "--filter",
+        "red",
+        "--out-dir",
+        o,
+        i,
+    ]);
+    let log = text(&out);
+    assert!(out.status.success(), "{log}");
+    assert!(
+        !log.contains("grid of dots"),
+        "pixel-local + filter has no grid to warn about: {log}"
+    );
     assert_eq!(
         names(&out_dir),
-        ["R0001_mono-merge4-w1_0.5_0.dng", "R0001_mono-pixel-red.dng"]
+        [
+            "R0001_mono-merge4-w1_0.5_0.dng",
+            "R0001_mono-pixel-local-red.dng",
+            "R0001_mono-pixel-red.dng"
+        ]
     );
     assert_eq!(names(&dir), ["R0001.dng", "converted"]);
 }

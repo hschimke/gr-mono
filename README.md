@@ -21,7 +21,8 @@ grmono ~/Pictures/GR/2026-12-05/
 ```
 grmono [OPTIONS] <INPUT>...
 
-  --mode <merge4|pixel>     conversion mode            [default: merge4]
+  --mode <merge4|pixel|pixel-local>
+                            conversion mode            [default: merge4]
   --filter <none|red>       filter emulation preset    [default: none]
   --weights <R,G,B>         custom channel weights (overrides --filter)
   --out-dir <DIR>           where to write             [default: next to input]
@@ -31,6 +32,11 @@ grmono [OPTIONS] <INPUT>...
 - **merge4**: one pixel per 2×2 block. About 6.5MP, clean tones, no grid.
 - **pixel**: one pixel per photosite. Full 26MP, with a filter grid on
   saturated colours.
+- **pixel-local**: one pixel per photosite, each scaled by a gain that
+  varies slowly across the frame. Full 26MP, no grid, and the same tones as
+  merge 4. It is the one mode that looks at neighbouring photosites, which
+  only set the gains: see the
+  [design](docs/design.md#pixel-with-local-gains).
 
 Outputs are named `<stem>_mono-<mode>[-<filter>].dng`. Originals are never
 modified. Folders are scanned at the top level only. Already-mono DNGs,

@@ -33,7 +33,8 @@ struct Cli {
 
     /// Conversion mode: merge4 = one pixel per 2×2 block (clean, quarter
     /// size); pixel = one pixel per photosite (full size, filter grid on
-    /// saturated colours).
+    /// saturated colours); pixel-local = one pixel per photosite with
+    /// local gains (full size, no grid; neighbours set each site's gain).
     #[arg(long, value_enum, default_value_t = ModeArg::Merge4)]
     mode: ModeArg,
 
@@ -59,6 +60,7 @@ struct Cli {
 enum ModeArg {
     Merge4,
     Pixel,
+    PixelLocal,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -98,6 +100,7 @@ impl Plan {
         let mode = match cli.mode {
             ModeArg::Merge4 => Mode::Merge4,
             ModeArg::Pixel => Mode::Pixel,
+            ModeArg::PixelLocal => Mode::PixelLocal,
         };
         let filter = match cli.filter {
             FilterArg::None => Filter::None,
@@ -264,7 +267,7 @@ fn main() -> ExitCode {
         eprintln!(
             "warning: a filter in pixel mode turns every tone into a grid of dots: \
              the weaker colours' sites go nearly black.\n\
-             warning: use --mode merge4 for a clean filtered preview."
+             warning: use --mode merge4 or --mode pixel-local for a clean filtered preview."
         );
     }
     if let Some(dir) = &plan.out_dir {
@@ -331,6 +334,10 @@ mod tests {
         assert_eq!(
             name(&["--mode", "pixel"]),
             Path::new("/photos/R0001234_mono-pixel.dng")
+        );
+        assert_eq!(
+            name(&["--mode", "pixel-local", "--filter", "red"]),
+            Path::new("/photos/R0001234_mono-pixel-local-red.dng")
         );
         assert_eq!(
             name(&["--filter", "red"]),

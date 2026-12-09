@@ -7,7 +7,9 @@
 //!
 //! Every output value comes only from the photosites of its own pixel
 //! ([`Mode::Pixel`]) or its own CFA-aligned 2×2 block ([`Mode::Merge4`]).
-//! There is no interpolation between neighbours, and no gamma, sharpening,
+//! [`Mode::PixelLocal`] is the one exception: each photosite is scaled by a
+//! gain smoothed from its neighbourhood, but its detail is still its own.
+//! Nothing is interpolated between neighbours, and there is no gamma, sharpening,
 //! noise reduction or tone curve: the output stays a linear raw file.
 
 pub mod cfa;
@@ -35,6 +37,11 @@ pub enum Mode {
     /// One grey pixel per photosite at full resolution: maximum detail, with
     /// a filter grid on saturated colours.
     Pixel,
+    /// One grey pixel per photosite, each scaled by a gain that varies slowly
+    /// across the frame, so there is no filter grid and tones match merge 4.
+    /// The only mode that looks at neighbouring photosites: they set the
+    /// gains, never a pixel's detail. See [`mono::pixel_local`].
+    PixelLocal,
 }
 
 impl Mode {
@@ -43,6 +50,7 @@ impl Mode {
         match self {
             Mode::Merge4 => "merge4",
             Mode::Pixel => "pixel",
+            Mode::PixelLocal => "pixel-local",
         }
     }
 }
@@ -236,6 +244,7 @@ pub fn convert(input: &[u8], opts: &Options) -> Result<Converted, Error> {
     let mono = match opts.mode {
         Mode::Merge4 => mono::merge4(&cfa, opts.weights),
         Mode::Pixel => mono::pixel(&cfa, opts.weights),
+        Mode::PixelLocal => mono::pixel_local(&cfa, opts.weights),
     };
     let (dng, encode_warnings) = encode::encode(&mono, &meta, opts.mode);
     warnings.extend(encode_warnings);

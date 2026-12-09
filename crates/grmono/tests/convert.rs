@@ -39,7 +39,7 @@ fn assert_flat(px: &[f64], v: f64, tol: f64) {
 }
 
 #[test]
-fn flat_grey_is_flat_in_both_modes() {
+fn flat_grey_is_flat_in_every_mode() {
     let dng = SynthDng::new(24, 20).fill(|_, _, _| 0.18).to_bytes();
 
     let out = convert(&dng, &opts(Mode::Merge4)).unwrap();
@@ -51,9 +51,18 @@ fn flat_grey_is_flat_in_both_modes() {
     assert_eq!(ifd.uint(tag::SAMPLES_PER_PIXEL), Some(1));
     assert_flat(&px, 0.18, 5e-4);
 
-    let out = convert(&dng, &opts(Mode::Pixel)).unwrap();
-    assert_eq!((out.width, out.height), (20, 16));
-    assert_flat(&read(&out.dng).1, 0.18, 5e-4);
+    for mode in [Mode::Pixel, Mode::PixelLocal] {
+        let out = convert(&dng, &opts(mode)).unwrap();
+        assert_eq!((out.width, out.height), (20, 16), "{mode:?}");
+        let (ifd, px) = read(&out.dng);
+        // Full-size modes keep the whole frame as their crop, unhalved.
+        assert_eq!(
+            ifd.get(tag::DEFAULT_CROP_SIZE).and_then(|e| e.floats()),
+            Some(vec![20.0, 16.0]),
+            "{mode:?}"
+        );
+        assert_flat(&px, 0.18, 5e-4);
+    }
 }
 
 /// Odd ActiveArea offsets: CFAPattern and BlackLevel are both counted from

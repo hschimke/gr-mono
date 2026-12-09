@@ -26,6 +26,9 @@ Goals
     tones, no filter grid.
   - **Pixel by pixel**: one grey pixel per photosite at full 26MP; maximum
     detail, with a filter grid on saturated colours.
+  - **Pixel with local gains** (added later, see
+    [below](#pixel-with-local-gains)): full 26MP with no filter grid. The
+    one mode that looks at neighbouring photosites.
 - An optional red-filter setting that imitates the Monochrome's built-in red
   filter.
 - Output is a linear monochrome DNG that opens in the user's raw editor.
@@ -43,7 +46,9 @@ Non-goals (v1)
 Anti-goals (failure even if it runs)
 
 - Any interpolation between neighbouring photosites. That is demosaicing by
-  another name.
+  another name. The pixel-with-local-gains mode is the one deliberate
+  exception, opted into by name: neighbours set a smooth gain for each
+  photosite, but never its value or detail.
 - Baked-in processing: gamma, sharpening, noise reduction or tone curves.
   The output must stay a raw, linear file.
 - Modifying or overwriting the original DNGs.
@@ -56,7 +61,8 @@ Anti-goals (failure even if it runs)
   LinearizationTable if present, AsShotNeutral (white balance), ActiveArea,
   DefaultCropOrigin/Size, EXIF.
 - No demosaic: every output value comes only from photosites in its own pixel
-  (pixel by pixel) or its own 2×2 block (merge 4).
+  (pixel by pixel) or its own 2×2 block (merge 4). Pixel with local gains
+  relaxes this for its gains only.
 - Output: DNG with PhotometricInterpretation = LinearRaw (34892),
   SamplesPerPixel = 1, 16-bit unsigned. A monochrome DNG needs no ColorMatrix
   (the spec requires it only for colour files).
@@ -203,6 +209,69 @@ preset the green and blue sites go nearly black, turning greys into a screen
 of bright dots. The CLI prints a prominent warning recommending merge 4 when
 a filter is combined with pixel mode.
 
+### Pixel with local gains
+
+Added after the first real samples (Dec 8, 2026). Pixel mode's grid can't be
+removed from a single photosite. Each site saw only one colour, so the gain
+that turns it into a mono value depends on the colour of that spot, which a
+single sample can't reveal. Any fixed gain per channel, including one fitted
+to the whole image, is just a white balance: it cleans up one colour and
+leaves the grid on every other. Removing the grid needs to know the local
+colour, which only the neighbours can supply.
+
+This mode uses them for that and nothing else. It assumes colour changes
+more slowly across the frame than brightness does, as demosaicing does.
+
+1. On the 2×2 block grid, compute merge 4 before its clamp, `m`, and each
+   position's normalised value `v_p`.
+2. Smooth both with a Gaussian of sigma 2 blocks (4 photosites). Leave out
+   any block with a clipped photosite, so blown highlights don't pull on
+   their surroundings.
+3. Each position's gain is `k_p = G(m) / G(v_p)`. Where `G(v_p)` is near
+   zero (about 2⁻¹² of the range) it fades to the camera's white-balance
+   gain rather than dividing noise by noise.
+4. Every photosite becomes `p = min(1, k_p · v)`. A block with a clipped
+   photosite has lost its colour, so all four of its sites take merge 4's
+   value instead.
+
+In an area of even colour every site reads merge 4's value, so the grid is
+gone and tones match merge 4, filter presets included. Unlike pixel mode, a
+red filter doesn't turn greys into dots, and the camera's white-balance
+setting doesn't change tones. Fine detail still comes from each photosite on
+its own.
+
+The sigma is a single setting between two extremes. At zero it gives merge 4
+at double size: no grid, but also no extra detail. Stretched to the whole
+frame it becomes one gain per channel, and the grid is back. 2 blocks worked
+best on real files. 8 blocks left visible grid along colour edges.
+
+Known limits:
+
+- **Fast colour changes**, such as the coloured glow right around a light,
+  keep a faint grid: the gains can't follow colour that changes within a few
+  photosites.
+- **Weak channels are amplified**: blue sites on a deep red object get a
+  large gain, and their noise with it.
+- **The frame edge** is smoothed from one side only, so along a strong colour
+  gradient the outermost 6 blocks drift slightly from merge 4's tone. Most of
+  that margin is outside the DefaultCrop.
+
+Measured on five GR IV samples (3 daylight, 1 night, 1 in between).
+"Grid" is the spatially consistent difference within each 2×2 block, as a
+percentage of brightness.
+
+| | Pixel | Pixel with local gains | DCB demosaic, for reference |
+|---|---|---|---|
+| R0000486 (daylight) | 16.3% | 0.04% | 0.23% |
+| R0000491 (daylight) | 17.7% | 0.07% | 0.30% |
+| R0000497 | 6.4% | 0.24% | 1.14% |
+| R0000508 (night) | 13.0% | 0.27% | 1.41% |
+| R0000523 | 6.6% | 0.28% | 1.18% |
+
+By eye it is sharper than merge 4: the number plate in R0000508 reads
+clearly, while merge 4 blurs one digit. A conversion takes about 1.1 s per
+file on the release build.
+
 ### Write the DNG
 
 - Values: 16-bit with a small fixed offset, and BlackLevel set to that
@@ -241,7 +310,8 @@ exits non-zero if any file failed.
 
     grmono [OPTIONS] <INPUT>...
 
-      --mode <merge4|pixel>     conversion mode            [default: merge4]
+      --mode <merge4|pixel|pixel-local>
+                                conversion mode            [default: merge4]
       --filter <none|red>       filter emulation preset    [default: none]
       --weights <R,G,B>         custom channel weights (overrides --filter)
       --out-dir <DIR>           where to write             [default: next to input]
