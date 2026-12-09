@@ -58,3 +58,11 @@ def false_detail(out, truth) -> float:
     ho, ht = np.abs(_crop(_hp(out))), np.abs(_crop(_hp(truth)))
     denom = np.sum(ht**2)
     return float(np.sum(np.maximum(ho - ht, 0) ** 2) / denom) if denom > 0 else 0.0
+
+
+def grid_err(out, truth) -> float:
+    """Grid of the error image, percent of the truth's brightness. On
+    synthetic scenes this separates artefact grid from real detail that
+    happens to line up with the 2x2 blocks."""
+    e = out - truth
+    return grid(e + 1.0) * (_crop(e + 1.0).mean() / _crop(truth).mean())

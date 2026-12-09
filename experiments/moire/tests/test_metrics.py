@@ -38,3 +38,12 @@ def test_false_detail_zero_for_truth_positive_for_added_noise():
     t = gaussian_filter(_img(), 2)
     assert false_detail(t, t) == 0
     assert false_detail(t + 0.05 * np.random.default_rng(3).standard_normal(t.shape), t) > 0.1
+
+
+def test_grid_err_zero_for_truth_with_aligned_detail():
+    from moire.metrics import grid_err
+    yy, xx = np.mgrid[0:256, 0:256]
+    t = 0.4 + 0.1 * ((xx // 1) % 2)  # detail aligned to the grid
+    assert grid(t) > 1
+    assert grid_err(t, t) < 1e-9
+    assert abs(grid_err(t * (1 + 0.05 * np.where((yy + xx) % 2 == 0, 1, -1)), t) - 5) < 1

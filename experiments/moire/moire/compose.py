@@ -3,15 +3,33 @@ from __future__ import annotations
 
 import numpy as np
 
-from .cfa import Cfa, alpha_beta, carriers, m_white
+from .cfa import Cfa, alpha_beta, carriers, colour_map, m_white
 
 
-def compose(cfa: Cfa, C1: np.ndarray, C2: np.ndarray) -> np.ndarray:
-    """L = v - C1*s1 - C2*s2, then m = (L + alpha*C1 + beta*C2) / m_white."""
+def wb_gains(cfa: Cfa) -> np.ndarray:
+    """Per-channel white-balance gains max(n)/n_c: neutrals become R=G=B."""
+    return cfa.neutral.max() / cfa.neutral
+
+
+def compose(cfa: Cfa, C1: np.ndarray, C2: np.ndarray, gains=None) -> np.ndarray:
+    """Carriers to mono in merge 4 units.
+
+    Without gains the carriers are in the raw domain: L = v - C1*s1 - C2*s2,
+    m = (L + alpha*C1 + beta*C2) / m_white. With gains g the carriers were
+    estimated on u = g_c*v (white-balanced, so greys carry no carrier); each
+    channel is then divided back by its gain before weighting.
+    """
     s1, s2 = carriers(cfa.pattern, cfa.v.shape)
-    a, b = alpha_beta(cfa.weights)
-    L = cfa.v - C1 * s1 - C2 * s2
-    return (L + a * C1 + b * C2) / m_white(cfa)
+    if gains is None:
+        a, b = alpha_beta(cfa.weights)
+        L = cfa.v - C1 * s1 - C2 * s2
+        return (L + a * C1 + b * C2) / m_white(cfa)
+    g = np.asarray(gains, float)
+    u = cfa.v * g[colour_map(cfa.pattern, cfa.v.shape)]
+    L = u - C1 * s1 - C2 * s2
+    w = cfa.weights / g
+    m = w[0] * (L + C1 + C2) + w[1] * (L - C1) + w[2] * (L + C1 - C2)
+    return m / (cfa.weights.sum() * m_white(cfa))
 
 
 def blocks_of(mask: np.ndarray) -> np.ndarray:
