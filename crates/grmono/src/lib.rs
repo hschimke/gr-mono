@@ -278,12 +278,7 @@ pub fn convert(input: &[u8], opts: &Options) -> Result<Converted, Error> {
                         .into(),
                 ))
             }
-            Mode::PixelLocal => {
-                return Err(Error::InvalidOptions(
-                    "pixel-local does not support X-Trans yet".into(),
-                ))
-            }
-            Mode::Pixel => {}
+            Mode::Pixel | Mode::PixelLocal => {}
         }
     }
     let mono = match opts.mode {

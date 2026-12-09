@@ -414,3 +414,54 @@ fn merge4_refuses_xtrans_and_names_the_fix() {
         "{err}"
     );
 }
+
+#[test]
+fn xtrans_pixel_local_has_no_grid_on_flat_colour() {
+    // A saturated orange: pixel mode shows the pattern, pixel-local doesn't.
+    let dng = SynthDng::xtrans(42, 40)
+        .fill(|_, _, c| [0.6, 0.25, 0.05][c.index()])
+        .to_bytes();
+    let px = read(&convert(&dng, &opts(Mode::PixelLocal)).unwrap().dng).1;
+    let mean = px.iter().sum::<f64>() / px.len() as f64;
+    assert_flat(&px, mean, 2e-3);
+    let grid = read(&convert(&dng, &opts(Mode::Pixel)).unwrap().dng).1;
+    assert!(grid.iter().any(|p| (p - mean).abs() > 0.05));
+}
+
+#[test]
+fn xtrans_pixel_local_reaches_partial_cells_at_every_edge() {
+    // 37×35 active area: partial cells on the right and bottom, and a
+    // 1-column strip left of the cell origin.
+    let dng = SynthDng::xtrans(41, 39).fill(|_, _, _| 0.18).to_bytes();
+    let out = convert(&dng, &opts(Mode::PixelLocal)).unwrap();
+    assert_eq!((out.width, out.height), (37, 35));
+    assert_flat(&read(&out.dng).1, 0.18, 5e-4);
+}
+
+/// Pixel-local reads a steep slope across a cell as colour, so on a
+/// neutral gradient it drifts from pixel mode. X-Trans must drift no more
+/// than Bayer already does, and both must stay close on a gentle one.
+#[test]
+fn xtrans_pixel_local_tracks_pixel_on_neutral_gradients_like_bayer() {
+    let worst = |xtrans: bool, slope: f64| {
+        let mut s = if xtrans {
+            SynthDng::xtrans(44, 42)
+        } else {
+            SynthDng::new(44, 42)
+        };
+        s.fill(|r, c, _| 0.2 + slope * (r as f64 + c as f64).min(80.0));
+        let dng = s.to_bytes();
+        let local = read(&convert(&dng, &opts(Mode::PixelLocal)).unwrap().dng).1;
+        let pixel = read(&convert(&dng, &opts(Mode::Pixel)).unwrap().dng).1;
+        local
+            .iter()
+            .zip(&pixel)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max)
+    };
+    for slope in [0.001, 0.008] {
+        let (x, b) = (worst(true, slope), worst(false, slope));
+        assert!(x <= b + 1e-4, "slope {slope}: X-Trans {x} vs Bayer {b}");
+    }
+    assert!(worst(true, 0.001) < 1e-3);
+}

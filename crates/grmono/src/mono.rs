@@ -5,7 +5,7 @@
 //! point where a neutral grey's first channel clips, and output is clamped
 //! there. Values below 0 (noise under the black level) are kept.
 
-use crate::{CfaImage, Weights};
+use crate::{Cells, CfaImage, Color, Weights};
 
 /// A linear greyscale image: 0 is black, 1 is white, below 0 is noise
 /// under the black level.
@@ -147,12 +147,13 @@ pub fn pixel(cfa: &CfaImage, weights: Weights) -> MonoImage {
     }
 }
 
-/// How far, in 2×2 blocks, the local gains in [`pixel_local`] reach: the
-/// Gaussian sigma of their smoothing. Smaller follows colour edges more
-/// closely but takes more detail out of the photosites; larger leaves some
-/// grid along colour edges. 2 blocks (4 photosites) worked best on real
-/// GR IV files.
-pub const LOCAL_GAIN_SIGMA: f32 = 2.0;
+/// How far, in photosites, the local gains in [`pixel_local`] reach: the
+/// Gaussian sigma of their smoothing, applied on the cell grid as this
+/// divided by the cell size. Smaller follows colour edges more closely but
+/// takes more detail out of the photosites; larger leaves some grid along
+/// colour edges. 4 photosites (2 Bayer blocks) worked best on real GR IV
+/// files.
+pub const LOCAL_GAIN_REACH: f32 = 4.0;
 
 /// Keeps the local gains steady where a position saw almost no light: near
 /// this much smoothed signal (on the 0..1 scale) they fade to the camera's
@@ -166,9 +167,10 @@ const LOCAL_GAIN_FLOOR: f32 = 1.0 / 4096.0;
 /// colour, and photosite detail is lost.
 const COLOUR_SIGMA: f32 = 0.3;
 
-/// Neighbours are compared by their colour smoothed over this many blocks,
-/// so their own fine detail and noise don't count as colour.
-const COLOUR_GUIDE_SIGMA: f32 = 1.5;
+/// Neighbours are compared by their colour smoothed over this many
+/// photosites (divided by the cell size on the cell grid), so their own
+/// fine detail and noise don't count as colour.
+const COLOUR_GUIDE_REACH: f32 = 3.0;
 
 /// Added to signal before taking colour ratios (on the 0..1 scale), so the
 /// colour of near-black blocks, which is mostly noise, reads as neutral.
@@ -194,11 +196,11 @@ const GAIN_FADE_END: f32 = 8.0;
 /// 2. Each block's colour: `ln((v_p + f) / (m + f))` for the four
 ///    positions, with a small floor `f` ([`COLOUR_FLOOR`]). Each block is
 ///    compared by its own colour; neighbours by theirs smoothed
-///    ([`COLOUR_GUIDE_SIGMA`]). Smoothing equally, not weighted by
+///    ([`COLOUR_GUIDE_REACH`]). Smoothing equally, not weighted by
 ///    brightness, keeps a bright area from setting the colour of the dark
 ///    blocks next to it.
 /// 3. Each position's gain, `k_p = Σw·m / Σw·v_p`, over a Gaussian
-///    neighbourhood ([`LOCAL_GAIN_SIGMA`]) in which each neighbour's weight
+///    neighbourhood ([`LOCAL_GAIN_REACH`]) in which each neighbour's weight
 ///    also falls with how different its colour is ([`COLOUR_SIGMA`]). Gains
 ///    are borrowed only from blocks of similar colour, so a dark block next
 ///    to a bright one of another colour isn't given the bright side's
@@ -222,32 +224,94 @@ const GAIN_FADE_END: f32 = 8.0;
 /// one mode that uses neighbouring photosites: it assumes colour changes
 /// more slowly than brightness, as demosaicing does.
 pub fn pixel_local(cfa: &CfaImage, weights: Weights) -> MonoImage {
-    let (bw, bh) = (cfa.width / 2, cfa.height / 2);
+    let cells = cfa.cells();
+    match cells.slots {
+        4 => pixel_local_cells::<4>(cfa, weights, cells),
+        _ => pixel_local_cells::<3>(cfa, weights, cells),
+    }
+}
+
+/// Merge 4's factor for each colour on a cell, applied to normalised
+/// values: weight, averaging over the cell's `count` sites of that colour,
+/// and white point folded together. For a Bayer block these are exactly
+/// [`merge4_shares`]'s.
+fn cell_shares(cfa: &CfaImage, weights: Weights, count: [usize; 3]) -> [f32; 3] {
+    let sum = weights.r + weights.g + weights.b;
+    let n = cfa.neutral_unit();
+    let m_white = (weights.r * n[0] + weights.g * n[1] + weights.b * n[2]) / sum;
+    let w = [weights.r, weights.g, weights.b];
+    [0, 1, 2].map(|c| (w[c] / count[c] as f32) / (sum * m_white))
+}
+
+/// [`pixel_local`] on a grid of cells with `S` gain slots each: 4 for Bayer
+/// blocks (one per position), 3 for X-Trans cells (one per colour).
+fn pixel_local_cells<const S: usize>(cfa: &CfaImage, weights: Weights, cells: Cells) -> MonoImage {
+    let size = cells.size;
+    let [oy, ox] = cells.origin;
+    let (bw, bh) = (
+        cfa.width.saturating_sub(ox) / size,
+        cfa.height.saturating_sub(oy) / size,
+    );
+    if bw == 0 || bh == 0 {
+        // Smaller than one cell: nothing to take gains from.
+        return pixel(cfa, weights);
+    }
     let blocks = bw * bh;
 
-    // Pass 1: on the block grid, each position's normalised value, merge 4
-    // before its clamp at white, and which blocks have no clipped photosite.
-    let scales = bayer2(&cfa.scales());
-    let black = bayer2(&cfa.black);
-    let share = merge4_shares(cfa, weights);
-    let mut v = [(); 4].map(|_| vec![0f32; blocks]);
+    // Each colour's count in a cell, which is the same for every cell.
+    let mut count = [0usize; 3];
+    for i in 0..size {
+        for j in 0..size {
+            count[cfa.color_at(oy + i, ox + j).index()] += 1;
+        }
+    }
+    let colour_share = cell_shares(cfa, weights, count);
+    let scales = cfa.scales();
+    // How many photosites feed each slot.
+    let mut per_slot = [0usize; S];
+    for i in 0..size {
+        for j in 0..size {
+            per_slot[cfa.slot_at(oy + i, ox + j)] += 1;
+        }
+    }
+
+    // Pass 1: on the cell grid, each slot's normalised value (the mean of
+    // its photosites), merge 4 before its clamp at white, and which cells
+    // have no clipped photosite.
+    let mut v: [Vec<f32>; S] = std::array::from_fn(|_| vec![0f32; blocks]);
     let mut m = vec![0f32; blocks];
     let mut ok = vec![true; blocks];
     for y in 0..bh {
         for x in 0..bw {
             let i = y * bw + x;
-            for (p, vp) in v.iter_mut().enumerate() {
-                let (r, c) = (p / 2, p % 2);
-                let s = cfa.samples[(2 * y + r) * cfa.width + 2 * x + c] as f32;
-                if s >= cfa.white {
-                    ok[i] = false;
+            let mut seen = [0usize; S];
+            for di in 0..size {
+                for dj in 0..size {
+                    let (r, c) = (oy + size * y + di, ox + size * x + dj);
+                    let s = cfa.samples[r * cfa.width + c] as f32;
+                    if s >= cfa.white {
+                        ok[i] = false;
+                    }
+                    let pos = cfa.pattern.index(r, c);
+                    let val = (s - cfa.black[pos]) * scales[pos];
+                    let slot = cfa.slot_at(r, c);
+                    v[slot][i] = if seen[slot] == 0 {
+                        val
+                    } else {
+                        v[slot][i] + val
+                    };
+                    seen[slot] += 1;
+                    m[i] += colour_share[cfa.pattern.colors[pos].index()] * val;
                 }
-                vp[i] = (s - black[r][c]) * scales[r][c];
-                m[i] += share[r][c] * vp[i];
+            }
+            for (slot, vs) in v.iter_mut().enumerate() {
+                if per_slot[slot] > 1 {
+                    vs[i] /= per_slot[slot] as f32;
+                }
             }
         }
     }
-    // Clipped blocks count as zero signal with zero weight.
+    // Clipped cells count as zero signal with zero weight.
     let mask = |a: &[f32]| -> Vec<f32> {
         a.iter()
             .zip(&ok)
@@ -255,58 +319,58 @@ pub fn pixel_local(cfa: &CfaImage, weights: Weights) -> MonoImage {
             .collect()
     };
     let m_ok = mask(&m);
-    let v_ok = v.each_ref().map(|vp| mask(vp));
+    let v_ok: [Vec<f32>; S] = std::array::from_fn(|p| mask(&v[p]));
 
-    // Each block's own colour, as log ratios to merge 4, and the same
-    // smoothed over unclipped blocks: what neighbours are compared by.
+    // Each cell's own colour, as log ratios to merge 4, and the same
+    // smoothed over unclipped cells: what neighbours are compared by.
     let f = COLOUR_FLOOR;
-    let own: [Vec<f32>; 4] = [0, 1, 2, 3].map(|p| {
+    let own: [Vec<f32>; S] = std::array::from_fn(|p| {
         (0..blocks)
             .map(|i| ((v[p][i].max(0.0) + f) / (m[i].max(0.0) + f)).ln())
             .collect()
     });
-    let colour: Vec<[f32; 4]> = {
-        let weight = blur(&mask(&vec![1.0; blocks]), bw, bh, COLOUR_GUIDE_SIGMA);
-        let smooth = own
-            .each_ref()
-            .map(|l| blur(&mask(l), bw, bh, COLOUR_GUIDE_SIGMA));
+    let guide_sigma = COLOUR_GUIDE_REACH / size as f32;
+    let colour: Vec<[f32; S]> = {
+        let weight = blur(&mask(&vec![1.0; blocks]), bw, bh, guide_sigma);
+        let smooth: [Vec<f32>; S] =
+            std::array::from_fn(|p| blur(&mask(&own[p]), bw, bh, guide_sigma));
         (0..blocks)
             .map(|i| {
                 let w = weight[i];
-                [0, 1, 2, 3].map(|p| if w > 0.0 { smooth[p][i] / w } else { 0.0 })
+                std::array::from_fn(|p| if w > 0.0 { smooth[p][i] / w } else { 0.0 })
             })
             .collect()
     };
-    // Merge 4 and the four positions together per block, for the gain pass.
-    let signal: Vec<[f32; 5]> = (0..blocks)
-        .map(|i| [m_ok[i], v_ok[0][i], v_ok[1][i], v_ok[2][i], v_ok[3][i]])
-        .collect();
 
     // Pass 2: gains, from neighbours of similar colour.
     let max = cfa.neutral.iter().copied().fold(f32::MIN, f32::max);
-    let wb = [0, 1, 2, 3].map(|p| max / cfa.neutral[cfa.color_at(p / 2, p % 2).index()]);
-    let reach = (3.0 * LOCAL_GAIN_SIGMA).ceil() as isize;
+    let wb: [f32; S] = std::array::from_fn(|p| {
+        let color = if S == 4 {
+            cfa.color_at(p / 2, p % 2)
+        } else {
+            [Color::Red, Color::Green, Color::Blue][p]
+        };
+        max / cfa.neutral[color.index()]
+    });
+    let sigma = LOCAL_GAIN_REACH / size as f32;
+    let reach = (3.0 * sigma).ceil() as isize;
     let taps: Vec<(isize, isize, f32)> = (-reach..=reach)
         .flat_map(|dy| (-reach..=reach).map(move |dx| (dy, dx)))
         .map(|(dy, dx)| {
             let d2 = (dy * dy + dx * dx) as f32;
-            (
-                dy,
-                dx,
-                (-d2 / (2.0 * LOCAL_GAIN_SIGMA * LOCAL_GAIN_SIGMA)).exp(),
-            )
+            (dy, dx, (-d2 / (2.0 * sigma * sigma)).exp())
         })
-        // Leave out the block itself: neighbours set its gain.
+        // Leave out the cell itself: neighbours set its gain.
         .filter(|&(dy, dx, w)| w >= 1e-3 && (dy, dx) != (0, 0))
         .collect();
     let colour_k = 1.0 / (2.0 * COLOUR_SIGMA * COLOUR_SIGMA);
-    // Per block and position: the gain, and how far to fade to merge 4.
-    let mut gains = vec![([0f32; 4], [0f32; 4]); blocks];
+    // Per cell and slot: the gain, and how far to fade to merge 4.
+    let mut gains = vec![([0f32; S], [0f32; S]); blocks];
     for_each_row(&mut gains, bw, |y, row| {
         for (x, (k, fade)) in row.iter_mut().enumerate() {
             let i = y * bw + x;
-            let here = [0, 1, 2, 3].map(|p| own[p][i]);
-            let (mut sum_w, mut sum) = (0f32, [0f32; 5]);
+            let here: [f32; S] = std::array::from_fn(|p| own[p][i]);
+            let (mut sum_w, mut sum_m, mut sum_v) = (0f32, 0f32, [0f32; S]);
             for &(dy, dx, spatial) in &taps {
                 let (yy, xx) = (y as isize + dy, x as isize + dx);
                 if yy < 0 || xx < 0 || yy >= bh as isize || xx >= bw as isize {
@@ -317,47 +381,50 @@ pub fn pixel_local(cfa: &CfaImage, weights: Weights) -> MonoImage {
                     continue;
                 }
                 let there = colour[j];
-                let d2: f32 = (0..4).map(|p| (there[p] - here[p]).powi(2)).sum();
+                let d2: f32 = (0..S).map(|p| (there[p] - here[p]).powi(2)).sum();
                 let w = spatial * (-d2 * colour_k).exp();
                 sum_w += w;
-                for (s, &a) in sum.iter_mut().zip(&signal[j]) {
-                    *s += w * a;
+                sum_m += w * m_ok[j];
+                for (s, a) in sum_v.iter_mut().zip(&v_ok) {
+                    *s += w * a[j];
                 }
             }
             if sum_w <= 0.0 {
-                // No usable neighbour: the block's own colour, if it has one.
-                sum = signal[i];
+                // No usable neighbour: the cell's own colour, if it has one.
+                sum_m = m_ok[i];
+                sum_v = std::array::from_fn(|p| v_ok[p][i]);
                 sum_w = 1.0;
             }
-            for p in 0..4 {
-                let (d, num) = (sum[p + 1] / sum_w, sum[0] / sum_w);
+            for p in 0..S {
+                let (d, num) = (sum_v[p] / sum_w, sum_m / sum_w);
                 k[p] = ratio_gain(d, num, wb[p]);
                 fade[p] = weak_fade(d, num, wb[p]);
             }
         }
     });
 
-    // Pass 3: every photosite times its own gain. Sites past the last whole
-    // block (odd sizes) borrow the nearest block's gain. A block with a
-    // clipped photosite has lost its colour, so no gain can be trusted
-    // there: all four sites take merge 4's value instead, and a site with a
-    // gain far above its white-balance gain fades towards it.
+    // Pass 3: every photosite times its own gain. Sites outside the whole
+    // cells (before the origin, or past the last whole cell) borrow the
+    // nearest cell's gain. A cell with a clipped photosite has lost its
+    // colour, so no gain can be trusted there: all its sites take merge 4's
+    // value instead, and a site with a gain far above its white-balance
+    // gain fades towards it.
     let width = cfa.width;
     let mut data = vec![0f32; width * cfa.height];
     for_each_row(&mut data, width, |r, out| {
-        let by = (r / 2).min(bh - 1);
-        let b = black[r % 2];
+        let by = (r.saturating_sub(oy) / size).min(bh - 1);
         for (c, o) in out.iter_mut().enumerate() {
-            let bx = (c / 2).min(bw - 1);
+            let bx = (c.saturating_sub(ox) / size).min(bw - 1);
             let i = by * bw + bx;
             if !ok[i] {
                 *o = m[i].min(1.0);
                 continue;
             }
-            let p = (r % 2) * 2 + c % 2;
+            let p = cfa.slot_at(r, c);
             let (k, fade) = (gains[i].0[p], gains[i].1[p]);
+            let b = cfa.black_at(r, c);
             // Divide, as pixel mode does, so a site at white gives exactly 1.
-            let val = (cfa.samples[r * width + c] as f32 - b[c % 2]) / (cfa.white - b[c % 2]);
+            let val = (cfa.samples[r * width + c] as f32 - b) / (cfa.white - b);
             let own = (k * val).min(1.0);
             *o = if fade > 0.0 {
                 own + fade * (m[i].min(1.0) - own)
@@ -700,7 +767,7 @@ mod tests {
         let local = block_means(&pixel_local(&cfa, Weights::NONE));
         // Away from the frame edge, where the smoothing is one-sided and
         // shifts the gain inward along a colour gradient.
-        let edge = (3.0 * LOCAL_GAIN_SIGMA).ceil() as usize;
+        let edge = (3.0 * LOCAL_GAIN_REACH / 2.0).ceil() as usize;
         for y in 0..m.height {
             for x in edge..m.width - edge {
                 let i = y * m.width + x;
