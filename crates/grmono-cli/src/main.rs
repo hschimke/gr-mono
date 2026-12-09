@@ -188,18 +188,60 @@ fn is_dng(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("dng"))
 }
 
-/// Expands folders into their top-level DNGs, sorted by name.
-fn collect(inputs: &[PathBuf], errors: &mut Vec<(PathBuf, String)>) -> Vec<PathBuf> {
+/// Raw formats other than DNG, which grmono can't read: a folder scan notes
+/// them instead of passing over them in silence.
+const RAW_EXTENSIONS: &[&str] = &[
+    "3fr", "arw", "cr2", "cr3", "crw", "dcr", "erf", "fff", "iiq", "k25", "kdc", "mef", "mos",
+    "mrw", "nef", "nrw", "orf", "pef", "raf", "raw", "rw2", "rwl", "sr2", "srf", "srw", "x3f",
+];
+
+/// The upper-cased extension of a raw file that isn't DNG, if it is one.
+fn non_dng_raw(path: &Path) -> Option<String> {
+    let ext = path.extension()?.to_str()?;
+    RAW_EXTENSIONS
+        .iter()
+        .any(|r| ext.eq_ignore_ascii_case(r))
+        .then(|| ext.to_ascii_uppercase())
+}
+
+/// What to tell the user about a folder's raw files that aren't DNG.
+fn non_dng_note(dir: &Path, exts: &[String]) -> String {
+    let mut kinds = exts.to_vec();
+    kinds.sort();
+    kinds.dedup();
+    let n = exts.len();
+    format!(
+        "{}: {n} raw file{} not in DNG format left alone ({}); convert {} to DNG first, \
+         for example with Adobe DNG Converter",
+        dir.display(),
+        if n == 1 { "" } else { "s" },
+        kinds.join(", "),
+        if n == 1 { "it" } else { "them" },
+    )
+}
+
+/// Expands folders into their top-level DNGs, sorted by name. Each folder
+/// that also holds raw files in other formats adds a note.
+fn collect(
+    inputs: &[PathBuf],
+    errors: &mut Vec<(PathBuf, String)>,
+    notes: &mut Vec<String>,
+) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for input in inputs {
         if input.is_dir() {
             match fs::read_dir(input) {
                 Ok(entries) => {
-                    let mut found: Vec<PathBuf> = entries
+                    let all: Vec<PathBuf> = entries
                         .filter_map(Result::ok)
                         .map(|e| e.path())
-                        .filter(|p| p.is_file() && is_dng(p))
+                        .filter(|p| p.is_file())
                         .collect();
+                    let others: Vec<String> = all.iter().filter_map(|p| non_dng_raw(p)).collect();
+                    if !others.is_empty() {
+                        notes.push(non_dng_note(input, &others));
+                    }
+                    let mut found: Vec<PathBuf> = all.into_iter().filter(|p| is_dng(p)).collect();
                     found.sort();
                     files.extend(found);
                 }
@@ -252,6 +294,12 @@ fn convert_one(
         Ok(c) => c,
         Err(Error::AlreadyMonochrome) => {
             return Ok(Outcome::Skipped("already a monochrome DNG".into()))
+        }
+        Err(Error::NotDng) => {
+            return Err(
+                "not a DNG file; convert it to DNG first, for example with Adobe DNG Converter"
+                    .into(),
+            )
         }
         Err(e) => return Err(e.to_string()),
     };
@@ -327,9 +375,13 @@ fn main() -> ExitCode {
     }
 
     let mut failures = Vec::new();
-    let files = collect(&cli.inputs, &mut failures);
+    let mut notes = Vec::new();
+    let files = collect(&cli.inputs, &mut failures, &mut notes);
     for (path, msg) in &failures {
         eprintln!("error: {}: {msg}", path.display());
+    }
+    for note in &notes {
+        eprintln!("note: {note}");
     }
     let (mut converted, mut skipped) = (0, 0);
     let mut claimed = HashSet::new();

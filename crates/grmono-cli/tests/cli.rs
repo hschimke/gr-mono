@@ -211,3 +211,42 @@ fn missing_inputs_fail_and_bad_options_are_usage_errors() {
     let out = grmono(&["--weights", "1,2", "x.dng"]);
     assert_eq!(out.status.code(), Some(2), "{}", text(&out));
 }
+
+#[test]
+fn raw_files_that_are_not_dng_get_one_note_per_folder() {
+    let dir = scratch("non-dng-raw");
+    fs::write(dir.join("a.dng"), colour_dng()).unwrap();
+    for name in ["b.CR2", "c.cr2", "d.RAF"] {
+        fs::write(dir.join(name), b"proprietary raw").unwrap();
+    }
+    fs::write(dir.join("b.xmp"), b"<x:xmpmeta/>").unwrap();
+
+    let out = grmono(&[dir.to_str().unwrap()]);
+    let log = text(&out);
+    assert!(out.status.success(), "{log}");
+    assert!(log.contains("1 converted, 0 skipped, 0 failed"), "{log}");
+    assert!(
+        log.contains("3 raw files not in DNG format left alone (CR2, RAF)"),
+        "{log}"
+    );
+    assert!(log.contains("Adobe DNG Converter"), "{log}");
+    assert!(!log.contains("xmp"), "{log}");
+}
+
+#[test]
+fn a_non_dng_file_named_directly_says_how_to_convert_it() {
+    let dir = scratch("named-non-dng");
+    // A valid little-endian TIFF with one tag and no DNGVersion.
+    let tiff = [
+        b'I', b'I', 42, 0, 8, 0, 0, 0, // header
+        1, 0, // one entry
+        0, 1, 3, 0, 1, 0, 0, 0, 1, 0, 0, 0, // ImageWidth = 1
+        0, 0, 0, 0, // no next IFD
+    ];
+    let path = dir.join("x.CR2");
+    fs::write(&path, tiff).unwrap();
+    let out = grmono(&[path.to_str().unwrap()]);
+    let log = text(&out);
+    assert!(!out.status.success(), "{log}");
+    assert!(log.contains("convert it to DNG first"), "{log}");
+}
