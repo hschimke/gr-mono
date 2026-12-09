@@ -276,3 +276,14 @@ fn rejects_non_dngs_and_bad_weights() {
     // Truncated file: header fine, data gone.
     assert!(convert(&dng[..dng.len() / 2], &Options::default()).is_err());
 }
+
+#[test]
+fn decode_cfa_matches_synthetic_dimensions() {
+    let mut s = SynthDng::new(20, 16);
+    s.pattern = [[Color::Green, Color::Red], [Color::Blue, Color::Green]];
+    s.fill(|_, _, _| 0.25);
+    let cfa = grmono::decode_cfa(&s.to_bytes()).unwrap();
+    assert_eq!((cfa.width, cfa.height), (16, 12));
+    assert_eq!(cfa.pattern, s.pattern);
+    assert_eq!(cfa.samples.len(), 16 * 12);
+}

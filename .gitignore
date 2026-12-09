@@ -3,3 +3,6 @@
 !crates/**/testdata/*.dng
 .DS_Store
 /out/
+experiments/moire/data/
+experiments/moire/.venv/
+.superpowers/

@@ -257,6 +257,13 @@ pub enum Error {
     Encode(String),
 }
 
+/// Decodes a colour DNG into its plain CFA buffer, for experiments outside
+/// the conversion pipeline. Not part of the stable API.
+#[doc(hidden)]
+pub fn decode_cfa(input: &[u8]) -> Result<CfaImage, Error> {
+    Ok(decode::decode(input)?.cfa)
+}
+
 /// Converts a colour DNG into a linear monochrome DNG.
 ///
 /// Returns [`Error::AlreadyMonochrome`] for single-channel inputs, so
