@@ -1,0 +1,10 @@
+[project]
+name = "moire"
+version = "0.0.0"
+description = "Moiré and PDE full-size mono reconstruction experiments for grmono"
+requires-python = ">=3.11"
+dependencies = ["numpy", "scipy", "pillow", "pytest"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
