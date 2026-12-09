@@ -11,7 +11,7 @@ const SPAN: f64 = 65535.0 - 1024.0;
 fn opts(mode: Mode) -> Options {
     Options {
         mode,
-        weights: Weights::NONE,
+        ..Options::default()
     }
 }
 
@@ -222,6 +222,31 @@ fn metadata_crop_and_opcodes_carry_over() {
     assert!(exif.get(37500).is_none(), "MakerNote leaked");
 }
 
+#[cfg(feature = "rawler")]
+#[test]
+fn lossless_jpeg_output_is_tiled_and_recognised_as_monochrome() {
+    use grmono::Compression;
+    let dng = SynthDng::new(24, 20).fill(|_, _, _| 0.18).to_bytes();
+    for mode in [Mode::Merge4, Mode::Pixel, Mode::PixelLocal] {
+        let opts = Options {
+            mode,
+            compression: Compression::LosslessJpeg,
+            ..Options::default()
+        };
+        let out = convert(&dng, &opts).unwrap();
+        let plain = convert(&dng, &self::opts(mode)).unwrap();
+        assert_eq!((out.width, out.height), (plain.width, plain.height));
+        let ifd = Tiff::parse(&out.dng).unwrap().ifds.remove(0);
+        assert_eq!(ifd.uint(tag::COMPRESSION), Some(7), "{mode:?}");
+        assert_eq!(ifd.uint(tag::TILE_WIDTH), Some(256));
+        assert_eq!(ifd.get(tag::TILE_OFFSETS).unwrap().count, 1);
+        assert!(matches!(
+            convert(&out.dng, &opts),
+            Err(Error::AlreadyMonochrome)
+        ));
+    }
+}
+
 #[test]
 fn own_output_is_recognised_as_monochrome() {
     let dng = SynthDng::new(12, 12).fill(|_, _, _| 0.5).to_bytes();
@@ -240,12 +265,12 @@ fn rejects_non_dngs_and_bad_weights() {
     ));
     let dng = SynthDng::new(12, 12).to_bytes();
     let bad = Options {
-        mode: Mode::Merge4,
         weights: Weights {
             r: -1.0,
             g: 1.0,
             b: 1.0,
         },
+        ..Options::default()
     };
     assert!(matches!(convert(&dng, &bad), Err(Error::InvalidOptions(_))));
     // Truncated file: header fine, data gone.

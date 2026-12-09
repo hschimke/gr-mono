@@ -6,7 +6,7 @@
 
 use crate::opcodes::{self, Opcode};
 use crate::tiff::{self, tag, ty, Entry, Ifd};
-use crate::{Mode, MonoImage, Warning};
+use crate::{Compression, Error, Mode, MonoImage, Warning};
 
 /// Stored value of 0.0 (black). The headroom below it keeps noise under the
 /// black level instead of clipping it.
@@ -81,7 +81,16 @@ pub fn quantise(v: f32) -> u16 {
         .clamp(0.0, WHITE as f32) as u16
 }
 
-pub(crate) fn encode(img: &MonoImage, meta: &SourceMeta, mode: Mode) -> (Vec<u8>, Vec<Warning>) {
+/// Side of the square tiles lossless JPEG output is split into. A multiple
+/// of 16, as TIFF requires, and the size Adobe's DNG Converter uses.
+const TILE: usize = 256;
+
+pub(crate) fn encode(
+    img: &MonoImage,
+    meta: &SourceMeta,
+    mode: Mode,
+    compression: Compression,
+) -> Result<(Vec<u8>, Vec<Warning>), Error> {
     let mut warnings = Vec::new();
     let mut ifd = Ifd::default();
 
@@ -94,7 +103,11 @@ pub(crate) fn encode(img: &MonoImage, meta: &SourceMeta, mode: Mode) -> (Vec<u8>
     ifd.set(tag::IMAGE_WIDTH, Entry::longs(&[img.width as u32]));
     ifd.set(tag::IMAGE_LENGTH, Entry::longs(&[img.height as u32]));
     ifd.set(tag::BITS_PER_SAMPLE, Entry::shorts(&[16]));
-    ifd.set(tag::COMPRESSION, Entry::shorts(&[1]));
+    let compression_code = match compression {
+        Compression::None => 1,
+        Compression::LosslessJpeg => 7,
+    };
+    ifd.set(tag::COMPRESSION, Entry::shorts(&[compression_code]));
     ifd.set(tag::PHOTOMETRIC, Entry::shorts(&[34892])); // LinearRaw
     ifd.set(tag::SAMPLES_PER_PIXEL, Entry::shorts(&[1]));
     ifd.set(tag::PLANAR_CONFIGURATION, Entry::shorts(&[1]));
@@ -161,12 +174,65 @@ pub(crate) fn encode(img: &MonoImage, meta: &SourceMeta, mode: Mode) -> (Vec<u8>
 
     let exif = exif_ifd(meta);
 
-    let mut pixels = Vec::with_capacity(img.data.len() * 2);
-    for &v in &img.data {
-        pixels.extend_from_slice(&quantise(v).to_le_bytes());
+    let codes: Vec<u16> = img.data.iter().map(|&v| quantise(v)).collect();
+    let dng = match compression {
+        Compression::None => {
+            let pixels: Vec<u8> = codes.iter().flat_map(|c| c.to_le_bytes()).collect();
+            tiff::write_single_image(ifd, Some(exif), &pixels, img.height as u32, img.width * 2)
+        }
+        Compression::LosslessJpeg => {
+            let tiles = ljpeg_tiles(&codes, img.width, img.height)?;
+            tiff::write_tiled_image(ifd, Some(exif), &tiles, TILE as u32, TILE as u32)
+        }
+    };
+    Ok((dng, warnings))
+}
+
+/// Copies one `TILE`×`TILE` tile out of the image. Tiles that overhang the
+/// right or bottom edge repeat the edge pixels: readers ignore the padding,
+/// and repeats cost almost nothing to compress.
+#[cfg(any(feature = "rawler", test))]
+fn tile_at(codes: &[u16], width: usize, height: usize, index: usize) -> Vec<u16> {
+    let across = width.div_ceil(TILE);
+    let (x0, y0) = ((index % across) * TILE, (index / across) * TILE);
+    let mut tile = Vec::with_capacity(TILE * TILE);
+    for y in 0..TILE {
+        let row = &codes[(y0 + y).min(height - 1) * width..][..width];
+        let x1 = (x0 + TILE).min(width);
+        tile.extend_from_slice(&row[x0..x1]);
+        tile.resize(tile.len() + (x0 + TILE - x1), row[width - 1]);
     }
-    let dng = tiff::write_single_image(ifd, Some(exif), &pixels, img.height as u32, img.width * 2);
-    (dng, warnings)
+    tile
+}
+
+/// Splits the image into tiles and compresses each as a one-component,
+/// 16-bit lossless JPEG with predictor 1 (the pixel to the left).
+#[cfg(feature = "rawler")]
+fn ljpeg_tiles(codes: &[u16], width: usize, height: usize) -> Result<Vec<Vec<u8>>, Error> {
+    use rawler::ljpeg92::LjpegCompressor;
+    let count = width.div_ceil(TILE) * height.div_ceil(TILE);
+    let one = |i: usize| -> Result<Vec<u8>, Error> {
+        let tile = tile_at(codes, width, height, i);
+        LjpegCompressor::new(&tile, TILE, TILE, 1, 16, 1, 0, 0)
+            .and_then(|c| c.encode())
+            .map_err(|e| Error::Encode(format!("lossless JPEG: {e}")))
+    };
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        (0..count).into_par_iter().map(one).collect()
+    }
+    #[cfg(not(feature = "parallel"))]
+    (0..count).map(one).collect()
+}
+
+/// [`Compression::validate`] refuses lossless JPEG without rawler, so this
+/// is never reached.
+#[cfg(not(feature = "rawler"))]
+fn ljpeg_tiles(_: &[u16], _: usize, _: usize) -> Result<Vec<Vec<u8>>, Error> {
+    Err(Error::InvalidOptions(
+        "lossless JPEG output needs the `rawler` feature".into(),
+    ))
 }
 
 /// Allowlisted EXIF tags. DNG lets EXIF tags sit in IFD0 too, so look there
@@ -254,6 +320,164 @@ mod tests {
         Tiff::parse(dng).unwrap().ifds.remove(0)
     }
 
+    /// The stored codes of an output DNG, read back from strips or, for
+    /// lossless JPEG, by decoding each tile with rawler's decoder.
+    #[cfg(feature = "rawler")]
+    fn stored_codes(dng: &[u8]) -> Vec<u16> {
+        let ifd = parse(dng);
+        let w = ifd.uint(tag::IMAGE_WIDTH).unwrap() as usize;
+        let h = ifd.uint(tag::IMAGE_LENGTH).unwrap() as usize;
+        match ifd.uint(tag::COMPRESSION) {
+            Some(1) => {
+                let off = ifd.uint(tag::STRIP_OFFSETS).unwrap() as usize;
+                dng[off..off + w * h * 2]
+                    .chunks(2)
+                    .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                    .collect()
+            }
+            #[cfg(feature = "rawler")]
+            Some(7) => {
+                use rawler::decompressors::ljpeg::LjpegDecompressor;
+                let tw = ifd.uint(tag::TILE_WIDTH).unwrap() as usize;
+                let th = ifd.uint(tag::TILE_LENGTH).unwrap() as usize;
+                let offs = ifd.get(tag::TILE_OFFSETS).unwrap().uints().unwrap();
+                let lens = ifd.get(tag::TILE_BYTE_COUNTS).unwrap().uints().unwrap();
+                let across = w.div_ceil(tw);
+                assert_eq!(offs.len(), across * h.div_ceil(th));
+                let mut out = vec![0u16; w * h];
+                for (i, (o, l)) in offs.iter().zip(&lens).enumerate() {
+                    let src = &dng[*o as usize..(o + l) as usize];
+                    let mut tile = vec![0u16; tw * th];
+                    LjpegDecompressor::new(src)
+                        .unwrap()
+                        .decode(&mut tile, 0, tw, tw, th, false)
+                        .unwrap();
+                    let (x0, y0) = ((i % across) * tw, (i / across) * th);
+                    for y in y0..(y0 + th).min(h) {
+                        for x in x0..(x0 + tw).min(w) {
+                            out[y * w + x] = tile[(y - y0) * tw + (x - x0)];
+                        }
+                    }
+                }
+                out
+            }
+            c => panic!("unexpected compression {c:?}"),
+        }
+    }
+
+    #[test]
+    fn edge_tiles_repeat_the_last_row_and_column() {
+        let (w, h) = (300, 260);
+        let codes: Vec<u16> = (0..w * h).map(|i| i as u16).collect();
+        let tile = tile_at(&codes, w, h, 3); // Second row, second column.
+        assert_eq!(tile.len(), TILE * TILE);
+        assert_eq!(tile[0], codes[TILE * w + TILE]);
+        // Past the right edge: the last column, x = 299.
+        assert_eq!(tile[50], codes[TILE * w + 299]);
+        // Past the bottom edge: the last row, y = 259.
+        assert_eq!(tile[10 * TILE], codes[259 * w + TILE]);
+        assert_eq!(tile[TILE * TILE - 1], codes[259 * w + 299]);
+    }
+
+    /// Every stored code survives lossless JPEG exactly, including the
+    /// extremes and jumps of 32768 or more that wrap in 16-bit prediction.
+    #[cfg(feature = "rawler")]
+    #[test]
+    fn lossless_jpeg_round_trips_every_code() {
+        // Not a multiple of the tile size, so edge tiles are padded.
+        let (w, h) = (531, 300);
+        let mut data = Vec::with_capacity(w * h);
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        for y in 0..h {
+            for x in 0..w {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let v = match (y / 40) % 4 {
+                    // Full-range noise.
+                    0 => (seed % 65536) as f32 / 65535.0 * 1.05 - 0.02,
+                    // Alternating black-most and white: diffs of ±65535.
+                    1 => {
+                        if x % 2 == 0 {
+                            -1.0
+                        } else {
+                            1.0
+                        }
+                    }
+                    // Jumps of exactly 32768 codes.
+                    2 => {
+                        if (x + y) % 2 == 0 {
+                            -1.0
+                        } else {
+                            31744.0 / 64511.0
+                        }
+                    }
+                    // A smooth ramp.
+                    _ => x as f32 / w as f32,
+                };
+                data.push(v);
+            }
+        }
+        let img = MonoImage {
+            width: w,
+            height: h,
+            data,
+        };
+        let expected: Vec<u16> = img.data.iter().map(|&v| quantise(v)).collect();
+        assert!(expected.contains(&0) && expected.contains(&WHITE));
+        assert!(expected.contains(&32768));
+
+        let (plain, _) = encode(&img, &meta(), Mode::Pixel, Compression::None).unwrap();
+        let (lj, _) = encode(&img, &meta(), Mode::Pixel, Compression::LosslessJpeg).unwrap();
+        let ifd = parse(&lj);
+        assert_eq!(ifd.uint(tag::COMPRESSION), Some(7));
+        assert_eq!(ifd.uint(tag::TILE_WIDTH), Some(TILE as u32));
+        assert!(ifd.get(tag::STRIP_OFFSETS).is_none());
+        assert_eq!(stored_codes(&plain), expected);
+        assert_eq!(stored_codes(&lj), expected);
+    }
+
+    #[cfg(feature = "rawler")]
+    #[test]
+    fn lossless_jpeg_keeps_every_tag_of_the_plain_file() {
+        let img = image(40, 30, 0.25);
+        let (plain, _) = encode(&img, &meta(), Mode::Merge4, Compression::None).unwrap();
+        let (lj, _) = encode(&img, &meta(), Mode::Merge4, Compression::LosslessJpeg).unwrap();
+        let (mut a, mut b) = (parse(&plain), parse(&lj));
+        assert_eq!(a.uint(tag::COMPRESSION), Some(1));
+        let layout = [
+            tag::COMPRESSION,
+            tag::ROWS_PER_STRIP,
+            tag::STRIP_OFFSETS,
+            tag::STRIP_BYTE_COUNTS,
+            tag::TILE_WIDTH,
+            tag::TILE_LENGTH,
+            tag::TILE_OFFSETS,
+            tag::TILE_BYTE_COUNTS,
+            tag::EXIF_IFD,
+        ];
+        for t in layout {
+            a.entries.remove(&t);
+            b.entries.remove(&t);
+        }
+        let strip = |ifd: &Ifd| -> Vec<_> {
+            ifd.entries
+                .iter()
+                .map(|(t, e)| (*t, e.typ, e.count, e.data.clone()))
+                .collect()
+        };
+        assert_eq!(strip(&a), strip(&b));
+    }
+
+    #[cfg(not(feature = "rawler"))]
+    #[test]
+    fn lossless_jpeg_is_refused_without_rawler() {
+        assert!(matches!(
+            Compression::LosslessJpeg.validate(),
+            Err(Error::InvalidOptions(_))
+        ));
+    }
+
     #[test]
     fn quantises_with_headroom_below_black() {
         assert_eq!(quantise(0.0), BLACK_OFFSET);
@@ -266,7 +490,7 @@ mod tests {
     #[test]
     fn writes_a_linear_raw_mono_dng() {
         let img = image(12, 8, 0.5);
-        let (dng, warnings) = encode(&img, &meta(), Mode::Pixel);
+        let (dng, warnings) = encode(&img, &meta(), Mode::Pixel, Compression::None).unwrap();
         assert!(warnings.is_empty());
         let ifd = parse(&dng);
         assert_eq!(ifd.uint(tag::PHOTOMETRIC), Some(34892));
@@ -295,7 +519,7 @@ mod tests {
 
     #[test]
     fn never_carries_colour_tags_and_filters_exif() {
-        let (dng, _) = encode(&image(4, 4, 0.0), &meta(), Mode::Merge4);
+        let (dng, _) = encode(&image(4, 4, 0.0), &meta(), Mode::Merge4, Compression::None).unwrap();
         let ifd = parse(&dng);
         for t in [tag::CFA_PATTERN, tag::AS_SHOT_NEUTRAL, 50721] {
             assert!(ifd.get(t).is_none(), "tag {t} leaked");
@@ -313,7 +537,7 @@ mod tests {
     #[test]
     fn merge4_halves_the_crop_inside_the_original() {
         // Crop x: 3..12 → 1.5..6 → whole pixels 2..6. y: 2..8 → 1..4.
-        let (dng, _) = encode(&image(6, 4, 0.0), &meta(), Mode::Merge4);
+        let (dng, _) = encode(&image(6, 4, 0.0), &meta(), Mode::Merge4, Compression::None).unwrap();
         let ifd = parse(&dng);
         assert_eq!(
             ifd.get(tag::DEFAULT_CROP_ORIGIN).unwrap().uints(),
@@ -336,7 +560,7 @@ mod tests {
             m.crop_origin = o;
             m.crop_size = sz;
             for mode in [Mode::Merge4, Mode::Pixel] {
-                let (dng, _) = encode(&image(6, 4, 0.0), &m, mode);
+                let (dng, _) = encode(&image(6, 4, 0.0), &m, mode, Compression::None).unwrap();
                 let ifd = parse(&dng);
                 let size = ifd.get(tag::DEFAULT_CROP_SIZE).unwrap().uints().unwrap();
                 assert!(size[0] >= 1 && size[1] >= 1);
@@ -371,7 +595,8 @@ mod tests {
             tag::OPCODE_LIST_2,
             Entry::undefined(write_list(&[gain_map])),
         );
-        let (dng, warnings) = encode(&image(4, 4, 0.0), &m, Mode::Pixel);
+        let (dng, warnings) =
+            encode(&image(4, 4, 0.0), &m, Mode::Pixel, Compression::None).unwrap();
         let ifd = parse(&dng);
         assert_eq!(
             ifd.get(tag::OPCODE_LIST_3).unwrap().data,

@@ -139,11 +139,36 @@ impl Filter {
     }
 }
 
+/// How the output's pixel data is stored. Both are exact: they differ only
+/// in file size and in which readers can open them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Compression {
+    /// Uncompressed strips.
+    #[default]
+    None,
+    /// Lossless JPEG (DNG Compression 7) in 256×256 tiles, as the camera's
+    /// own DNGs use. Files come out about 30% smaller on real GR IV shots.
+    /// Needs the `rawler` feature, which provides the encoder.
+    LosslessJpeg,
+}
+
+impl Compression {
+    fn validate(self) -> Result<(), Error> {
+        if self == Compression::LosslessJpeg && !cfg!(feature = "rawler") {
+            return Err(Error::InvalidOptions(
+                "lossless JPEG output needs the `rawler` feature".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Conversion settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Options {
     pub mode: Mode,
     pub weights: Weights,
+    pub compression: Compression,
 }
 
 /// The result of a conversion.
@@ -228,6 +253,8 @@ pub enum Error {
     Decode(String),
     #[error("invalid options: {0}")]
     InvalidOptions(String),
+    #[error("could not encode the output: {0}")]
+    Encode(String),
 }
 
 /// Converts a colour DNG into a linear monochrome DNG.
@@ -236,6 +263,7 @@ pub enum Error {
 /// callers can skip them rather than count them as failures.
 pub fn convert(input: &[u8], opts: &Options) -> Result<Converted, Error> {
     opts.weights.validate()?;
+    opts.compression.validate()?;
     let decode::Decoded {
         cfa,
         meta,
@@ -246,7 +274,7 @@ pub fn convert(input: &[u8], opts: &Options) -> Result<Converted, Error> {
         Mode::Pixel => mono::pixel(&cfa, opts.weights),
         Mode::PixelLocal => mono::pixel_local(&cfa, opts.weights),
     };
-    let (dng, encode_warnings) = encode::encode(&mono, &meta, opts.mode);
+    let (dng, encode_warnings) = encode::encode(&mono, &meta, opts.mode, opts.compression)?;
     warnings.extend(encode_warnings);
     Ok(Converted {
         dng,

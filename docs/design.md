@@ -316,6 +316,8 @@ exits non-zero if any file failed.
       --weights <R,G,B>         custom channel weights (overrides --filter)
       --out-dir <DIR>           where to write             [default: next to input]
       --overwrite               replace existing outputs   [default: skip them]
+      --compress                lossless JPEG pixel data   [default: uncompressed]
+  --compress                lossless JPEG pixel data   [default: uncompressed]
 
 Example: `grmono --mode pixel ~/Pictures/GR/2026-12-05/` writes
 `R0001234_mono-pixel.dng` beside each original.
@@ -444,6 +446,16 @@ into place. Two inputs mapping to one output name in a single run are
 reported as a failure instead of overwriting each other. Decoder panics are
 caught per file.
 
+**Compressed output** (`--compress`, `Compression::LosslessJpeg`): pixel
+data is stored as 256×256 tiles, each a one-component, 16-bit lossless JPEG
+with predictor 1 (Compression 7), encoded with rawler's `ljpeg92` encoder.
+Edge tiles repeat the last row and column. Everything else in the file is
+the same as uncompressed output. It is opt-in until `dng_validate` and
+Lightroom have opened it. Without the `rawler` feature it is refused as an
+invalid option. It doesn't use more stored precision, which would save more
+(about 7 points of file size per bit dropped). The residuals are dominated
+by noise, so lossless compression of 16-bit codes saves only about a third.
+
 **Hostile input**: the TIFF reader caps IFD count, nesting, entry count and
 total copied tag bytes. Images over 400M photosites are refused before
 allocation. Non-finite crops are ignored.
@@ -467,12 +479,26 @@ allocation. Non-finite crops are ignored.
 - **Pixel mode against merge 4.** At 100% on a red traffic light, pixel mode
   shows the expected filter grid and merge 4 does not.
 
+### Compressed output, verified on real files (Dec 9, 2026)
+
+The same 11 files, in merge 4, pixel and pixel-local:
+
+- **Size.** Lossless JPEG outputs average 68% of the uncompressed size in
+  merge 4 (8.8MB against 12.9MB), 71% in pixel (37.3MB against 51.8MB) and
+  65% in pixel-local (33.7MB). Encoding adds well under a second per batch.
+- **Exact.** Apple ImageIO renders all 11 merge 4 outputs and 6 pixel and
+  pixel-local outputs bit-identically to their uncompressed twins. Unit
+  tests decode every tile with rawler's decoder and compare each code,
+  including 0, 65535 and jumps of 32768 that wrap in 16-bit prediction.
+- **Uncompressed output is unchanged.** All 33 uncompressed outputs are
+  byte-identical to those of the build before this change.
+
 ### Not yet verified
 
 These need tools or files that weren't available while building:
 
-- `dng_validate` on each kind of output: merge 4, pixel, and with an
-  OpcodeList3. No sample so far carries an opcode list.
+- `dng_validate` on each kind of output: merge 4, pixel, lossless JPEG,
+  and with an OpcodeList3. No sample so far carries an opcode list.
 - Lightroom, and Photos in a throwaway library. Apple's ImageIO (the engine
   behind Photos and Quick Look) opens both synthetic and real outputs and
   honours their crop.

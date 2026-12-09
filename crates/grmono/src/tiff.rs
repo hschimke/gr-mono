@@ -475,7 +475,7 @@ impl Tiff {
 }
 
 /// Writes a little-endian TIFF with one IFD (plus an optional EXIF IFD) and
-/// one strip-organised image.
+/// one strip-organised, uncompressed image.
 ///
 /// `ifd0` must not contain the strip or EXIF pointer tags; they are filled in
 /// here once the layout is known.
@@ -490,16 +490,60 @@ pub fn write_single_image(
     // the offset tables stay short.
     let rows_per_strip = ((1 << 20) / row_bytes.max(1)).clamp(1, rows.max(1) as usize) as u32;
     let strips = rows.div_ceil(rows_per_strip).max(1) as usize;
-    let mut counts = Vec::with_capacity(strips);
+    let mut chunks = Vec::with_capacity(strips);
     for s in 0..strips {
         let r0 = s as u32 * rows_per_strip;
         let r1 = (r0 + rows_per_strip).min(rows);
-        counts.push(((r1 - r0) as usize * row_bytes) as u32);
+        let (b0, b1) = (r0 as usize * row_bytes, r1 as usize * row_bytes);
+        chunks.push(&image[b0.min(image.len())..b1.min(image.len())]);
     }
     ifd0.set(tag::ROWS_PER_STRIP, Entry::longs(&[rows_per_strip]));
-    ifd0.set(tag::STRIP_BYTE_COUNTS, Entry::longs(&counts));
+    write_chunked(
+        ifd0,
+        exif,
+        tag::STRIP_OFFSETS,
+        tag::STRIP_BYTE_COUNTS,
+        &chunks,
+    )
+}
+
+/// Writes a little-endian TIFF with one IFD (plus an optional EXIF IFD) and
+/// one tiled image. `tiles` are already encoded, in row-major tile order.
+///
+/// `ifd0` must not contain the tile or EXIF pointer tags; they are filled in
+/// here once the layout is known.
+pub fn write_tiled_image(
+    mut ifd0: Ifd,
+    exif: Option<Ifd>,
+    tiles: &[Vec<u8>],
+    tile_width: u32,
+    tile_length: u32,
+) -> Vec<u8> {
+    ifd0.set(tag::TILE_WIDTH, Entry::longs(&[tile_width]));
+    ifd0.set(tag::TILE_LENGTH, Entry::longs(&[tile_length]));
+    let chunks: Vec<&[u8]> = tiles.iter().map(Vec::as_slice).collect();
+    write_chunked(
+        ifd0,
+        exif,
+        tag::TILE_OFFSETS,
+        tag::TILE_BYTE_COUNTS,
+        &chunks,
+    )
+}
+
+/// Lays out IFD0, the EXIF IFD and the image's strips or tiles, each chunk
+/// starting on an even offset, and fills in the offset and count tags.
+fn write_chunked(
+    mut ifd0: Ifd,
+    exif: Option<Ifd>,
+    offsets_tag: u16,
+    counts_tag: u16,
+    chunks: &[&[u8]],
+) -> Vec<u8> {
+    let counts: Vec<u32> = chunks.iter().map(|c| c.len() as u32).collect();
+    ifd0.set(counts_tag, Entry::longs(&counts));
     // Placeholders of the right size, so the layout below is final.
-    ifd0.set(tag::STRIP_OFFSETS, Entry::longs(&vec![0; strips]));
+    ifd0.set(offsets_tag, Entry::longs(&vec![0; chunks.len()]));
     if exif.is_some() {
         ifd0.set(tag::EXIF_IFD, Entry::new(ty::IFD, 1, vec![0; 4]));
     }
@@ -510,10 +554,13 @@ pub fn write_single_image(
     let exif_len = exif.as_ref().map_or(0, ifd_len);
     let image_off = align16(exif_off + exif_len);
 
-    let offsets: Vec<u32> = (0..strips)
-        .map(|s| (image_off + s * rows_per_strip as usize * row_bytes) as u32)
-        .collect();
-    ifd0.set(tag::STRIP_OFFSETS, Entry::longs(&offsets));
+    let mut offsets = Vec::with_capacity(chunks.len());
+    let mut end = image_off;
+    for c in chunks {
+        offsets.push(end as u32);
+        end = align(end + c.len());
+    }
+    ifd0.set(offsets_tag, Entry::longs(&offsets));
     if exif.is_some() {
         ifd0.set(
             tag::EXIF_IFD,
@@ -521,7 +568,7 @@ pub fn write_single_image(
         );
     }
 
-    let mut out = Vec::with_capacity(image_off + image.len());
+    let mut out = Vec::with_capacity(end);
     out.extend_from_slice(b"II");
     out.extend_from_slice(&42u16.to_le_bytes());
     out.extend_from_slice(&(ifd0_off as u32).to_le_bytes());
@@ -530,8 +577,11 @@ pub fn write_single_image(
     if let Some(exif) = &exif {
         write_ifd(&mut out, exif, exif_off);
     }
-    out.resize(image_off, 0);
-    out.extend_from_slice(image);
+    for (c, &o) in chunks.iter().zip(&offsets) {
+        out.resize(o as usize, 0);
+        out.extend_from_slice(c);
+    }
+    out.resize(end, 0);
     out
 }
 
@@ -621,6 +671,26 @@ mod tests {
         assert!((exp - 0.004).abs() < 1e-9);
         let off = ifd.uint(tag::STRIP_OFFSETS).unwrap() as usize;
         assert_eq!(&bytes[off..off + 12], &image[..]);
+    }
+
+    #[test]
+    fn writes_tiles_on_even_offsets() {
+        let mut ifd0 = Ifd::default();
+        ifd0.set(tag::IMAGE_WIDTH, Entry::longs(&[20]));
+        ifd0.set(tag::IMAGE_LENGTH, Entry::longs(&[16]));
+        let tiles = vec![vec![1u8; 5], vec![2u8; 8], vec![3u8; 1]];
+        let bytes = write_tiled_image(ifd0, None, &tiles, 16, 16);
+        let ifd = &Tiff::parse(&bytes).unwrap().ifds[0];
+        assert_eq!(ifd.uint(tag::TILE_WIDTH), Some(16));
+        assert_eq!(ifd.uint(tag::TILE_LENGTH), Some(16));
+        assert!(ifd.get(tag::STRIP_OFFSETS).is_none());
+        let offs = ifd.get(tag::TILE_OFFSETS).unwrap().uints().unwrap();
+        let lens = ifd.get(tag::TILE_BYTE_COUNTS).unwrap().uints().unwrap();
+        assert_eq!(lens, vec![5, 8, 1]);
+        for ((o, l), t) in offs.iter().zip(&lens).zip(&tiles) {
+            assert_eq!(o % 2, 0);
+            assert_eq!(&bytes[*o as usize..(o + l) as usize], &t[..]);
+        }
     }
 
     #[test]

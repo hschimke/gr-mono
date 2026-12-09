@@ -1,3 +1,5 @@
 /target
 *.dng
 !crates/**/testdata/*.dng
+.DS_Store
+/out/

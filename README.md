@@ -27,6 +27,7 @@ grmono [OPTIONS] <INPUT>...
   --weights <R,G,B>         custom channel weights (overrides --filter)
   --out-dir <DIR>           where to write             [default: next to input]
   --overwrite               replace existing outputs   [default: skip them]
+  --compress                lossless JPEG pixel data   [default: uncompressed]
 ```
 
 - **merge4**: one pixel per 2×2 block. About 6.5MP, clean tones, no grid.
@@ -37,6 +38,11 @@ grmono [OPTIONS] <INPUT>...
   merge 4. It is the one mode that looks at neighbouring photosites, which
   only set the gains: see the
   [design](docs/design.md#pixel-with-local-gains).
+
+`--compress` stores the pixels with lossless JPEG, as the camera does. Files
+come out at about 68% of the size in merge 4 and 65–71% in the full-size
+modes, with identical values. It needs the `rawler` feature, which the CLI
+always has.
 
 Outputs are named `<stem>_mono-<mode>[-<filter>].dng`. Originals are never
 modified. Folders are scanned at the top level only. Already-mono DNGs,
@@ -53,8 +59,10 @@ file failed.
 Library features:
 
 - `rawler` (default): decodes compressed DNGs through rawler, pinned at
-  `=0.8.0`. Uncompressed DNGs are decoded natively, so the library builds
-  and works without it, WebAssembly included.
+  `=0.8.0`, and provides the encoder for `Compression::LosslessJpeg`.
+  Uncompressed DNGs are decoded natively and uncompressed output is written
+  natively, so the library builds and works without it, WebAssembly
+  included.
 - `parallel`: runs the per-pixel maths on rayon. The CLI turns it on.
 - `synth`: synthetic DNG builder for tests.
 

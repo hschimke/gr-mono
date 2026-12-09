@@ -91,6 +91,29 @@ fn rerun_skips_existing_outputs_and_mono_inputs() {
 }
 
 #[test]
+fn compress_writes_lossless_jpeg_that_reruns_skip() {
+    let dir = scratch("compress");
+    let input = dir.join("R0001.dng");
+    fs::write(&input, colour_dng()).unwrap();
+
+    let out = grmono(&["--compress", input.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out));
+    let output = dir.join("R0001_mono-merge4.dng");
+    let bytes = fs::read(&output).unwrap();
+    let ifd = grmono::tiff::Tiff::parse(&bytes).unwrap().ifds.remove(0);
+    assert_eq!(ifd.uint(grmono::tiff::tag::COMPRESSION), Some(7));
+
+    // The compressed output is itself skipped as monochrome.
+    let out = grmono(&["--compress", "--overwrite", output.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("already a monochrome DNG"),
+        "{}",
+        text(&out)
+    );
+}
+
+#[test]
 fn overwrite_replaces_outputs() {
     let dir = scratch("overwrite");
     let input = dir.join("R0001.dng");

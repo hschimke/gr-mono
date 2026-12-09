@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, ValueEnum};
-use grmono::{Error, Filter, Mode, Options, Weights};
+use grmono::{Compression, Error, Filter, Mode, Options, Weights};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -54,6 +54,11 @@ struct Cli {
     /// Replace existing outputs instead of skipping them.
     #[arg(long)]
     overwrite: bool,
+
+    /// Store pixels with lossless JPEG, as the camera does: files about 30%
+    /// smaller, with identical values.
+    #[arg(long)]
+    compress: bool,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -117,7 +122,15 @@ impl Plan {
             suffix.push_str(&f);
         }
         Plan {
-            options: Options { mode, weights },
+            options: Options {
+                mode,
+                weights,
+                compression: if cli.compress {
+                    Compression::LosslessJpeg
+                } else {
+                    Compression::None
+                },
+            },
             suffix,
             out_dir: cli.out_dir.clone(),
             overwrite: cli.overwrite,
@@ -350,6 +363,17 @@ mod tests {
         assert_eq!(
             name(&["--out-dir", "/out"]),
             Path::new("/out/R0001234_mono-merge4.dng")
+        );
+    }
+
+    #[test]
+    fn compress_sets_lossless_jpeg_and_keeps_the_name() {
+        let p = plan(&["--compress"]);
+        assert_eq!(p.options.compression, Compression::LosslessJpeg);
+        assert_eq!(plan(&[]).options.compression, Compression::None);
+        assert_eq!(
+            p.output_for(Path::new("/p/R1.DNG")),
+            Path::new("/p/R1_mono-merge4.dng")
         );
     }
 

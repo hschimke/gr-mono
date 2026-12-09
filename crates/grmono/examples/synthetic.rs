@@ -56,7 +56,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("pixel", Mode::Pixel, Weights::NONE),
         ("merge4-red", Mode::Merge4, Weights::RED),
     ] {
-        let out = convert(&colour, &Options { mode, weights })?;
+        let out = convert(
+            &colour,
+            &Options {
+                mode,
+                weights,
+                ..Options::default()
+            },
+        )?;
         let path = dir.join(format!("synthetic_mono-{name}.dng"));
         std::fs::write(&path, &out.dng)?;
         println!("{} ({}×{})", path.display(), out.width, out.height);
