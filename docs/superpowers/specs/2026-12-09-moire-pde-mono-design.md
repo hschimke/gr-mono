@@ -25,6 +25,30 @@ Goals
     colour field that together explain the raw photosites, with
     total-variation regularisation, by gradient flow. B's output is the
     starting point.
+- **D. De-humming the grid (wildcard, off the ladder).** Read each row of
+  photosites as an audio recording, one photosite per sample. The colour
+  grid is then a tone at exactly the Nyquist frequency, and its loudness
+  and phase follow the local colour, like mains hum whose level wanders.
+  Audio restoration removes hum with an adaptive notch filter that tracks
+  it sample by sample. Here that becomes a Kalman smoother: the hidden
+  state is the local carrier amplitudes (the colour), each photosite is one
+  observation, and the model expects the colour to drift slowly but allows
+  sudden jumps.
+  - **What it fixes.** At a colour edge the prediction error spikes, the
+    filter widens its uncertainty and re-locks within one or two
+    photosites. A Gaussian window smears colour across about 8 photosites.
+    That is aimed straight at pixel-local's worst case: the faint grid
+    around coloured lights and edges.
+  - **How it runs.** Forward and backward passes (a Rauch–Tung–Striebel
+    smoother), along rows and along columns. The estimates are fused
+    weighted by their variances, so the 2D picture comes from four 1D
+    "audio tracks".
+  - **The bonus.** The per-site variance is a free confidence map. It shows
+    where colour and detail can't be told apart, which is real moiré.
+    There the output can fall back to merge 4 rather than guess.
+
+  D is scored on the same benchmark as the ladder, and its colour estimate
+  can also replace A's as B's input if it wins.
 - A **synthetic ground-truth benchmark**: known high-resolution scenes,
   mosaiced, with each method scored against the true mono image.
 - An honest write-up: what won, by how much, and where each method fails.
