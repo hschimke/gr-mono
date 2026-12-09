@@ -70,6 +70,58 @@ def sweep(label, module, grid, method, cs, writer):
     return best
 
 
+def _s_case(args):
+    """One full 512² case for the self-burst sweep (runs in a worker)."""
+    from params import apply_tuned
+    from moire.diffusion import diffusion_method
+    from moire.selfburst import fuse
+    from moire.selfburst.method import selfburst_method
+    apply_tuned()  # B as frozen; S's own settings are overridden below
+    name, seed, iso, settings = args
+    cfa, t = mosaic(SCENES[name](seed), RGGB, NEUTRAL, np.ones(3), iso, 100 + seed)
+    if settings is None:
+        o = diffusion_method(cfa)
+    else:
+        for k, v in settings.items():
+            setattr(fuse, k, v)
+        o = selfburst_method(cfa)
+    return name, psnr(o, t), false_detail(o, t)
+
+
+def tune_selfburst(writer):
+    """Constrained objective: best mean PSNR among settings whose false detail
+    is within max(1.1 × B, B + 0.01) on every tuning scene. Full 512² scenes,
+    seeds 0-1, noise None/4000/400; adversarial scenes are not used."""
+    from multiprocessing import Pool
+    from moire.scenes import TUNE_SCENES
+    from params import admissible
+    base = [(n, s, iso) for n in TUNE_SCENES for s in (0, 1) for iso in (None, 4000, 400)]
+
+    def per_scene(res):
+        fd = {}
+        for n, _, f in res:
+            fd.setdefault(n, []).append(f)
+        return {n: float(np.mean(v)) for n, v in fd.items()}
+
+    with Pool(10) as pool:
+        fd_b = per_scene(pool.map(_s_case, [(*c, None) for c in base]))
+        print("B false detail per scene:", {k: round(v, 4) for k, v in fd_b.items()}, flush=True)
+        grid = {"MATCH_SCALE": [1.5, 3.0, 6.0], "COVER_HALF": [0.1, 0.2, 0.4]}
+        for vals in itertools.product(*grid.values()):
+            settings = dict(zip(grid, vals))
+            t0 = time.time()
+            res = pool.map(_s_case, [(*c, settings) for c in base])
+            fd = per_scene(res)
+            p = float(np.mean([r[1] for r in res]))
+            ok = admissible(fd, fd_b)
+            worst = max(fd[n] / max(1.1 * fd_b[n], fd_b[n] + 0.01) for n in fd_b)
+            row = [
+                "S_selfburst", repr(settings), round(p, 3), round(float(np.mean([r[2] for r in res])), 4),
+                round(time.time() - t0, 1), int(ok), round(worst, 3)]
+            writer.writerow(row)
+            print(row, {n: round(v, 4) for n, v in fd.items()}, flush=True)
+
+
 def main():
     OUT.mkdir(exist_ok=True)
     which = sys.argv[1:] or ["D", "B", "C"]
@@ -104,6 +156,8 @@ def main():
             sweep("H_edge_only", hybrid, {"EDGE_ONLY_TAU": [0.01, 0.02, 0.04, 0.08],
                                                    "EDGE_ONLY_DILATE": [9, 17, 25, 33]},
                   hybrid.edge_only_method, cs, w)
+        if "S" in which:
+            tune_selfburst(w)
         if "C" in which:
             # Same crops, seeds and iteration count as the benchmark uses.
             sweep("C_variational", variational, {"LAM_TV": [1e-4, 1e-3, 1e-2], "MU_C": [1e-4, 1e-3, 1e-2]},
