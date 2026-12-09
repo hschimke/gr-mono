@@ -4,8 +4,11 @@
 //! into a one-plane file they would break the DNG spec, so each kept opcode
 //! is parsed and written out again for a single plane.
 //!
-//! - OpcodeList1 and 2 act on the colour mosaic, which the output no longer
-//!   has: they are dropped with a warning.
+//! - OpcodeList1 acts on the colour mosaic, which the output no longer has:
+//!   it is dropped with a warning.
+//! - From OpcodeList2, FixVignetteRadial moves to the front of OpcodeList3:
+//!   it is a gain in normalised coordinates, so it applies the same way to
+//!   the linear mono image. The rest of list 2 is dropped with a warning.
 //! - In OpcodeList3, FixVignetteRadial is kept and a three-plane
 //!   WarpRectilinear becomes one plane with the green plane's coefficients.
 //!   Everything else (GainMap included) is dropped with a warning.
@@ -221,6 +224,26 @@ pub fn rewrite_list3(input: &[u8]) -> Result<(Vec<Opcode>, Vec<Warning>), Error>
     Ok((kept, warnings))
 }
 
+/// Picks the opcodes of OpcodeList2 that carry over to a mono file, where
+/// they go to the front of OpcodeList3. Only FixVignetteRadial does: it is
+/// a gain in normalised coordinates, so it applies the same way to the
+/// linear mono image. Everything else is dropped with a warning.
+pub fn promote_list2(input: &[u8]) -> Result<(Vec<Opcode>, Vec<Warning>), Error> {
+    let mut kept = Vec::new();
+    let mut warnings = Vec::new();
+    for raw in parse_list(input)? {
+        match Opcode::parse(&raw) {
+            Some(op @ Opcode::FixVignetteRadial { .. }) => kept.push(op),
+            _ => warnings.push(Warning::OpcodeSkipped {
+                list: 2,
+                id: raw.id,
+                name: name(raw.id),
+            }),
+        }
+    }
+    Ok((kept, warnings))
+}
+
 struct BeReader<'a> {
     b: &'a [u8],
     at: usize,
@@ -305,6 +328,33 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn other_list_2_opcodes_are_skipped_one_by_one() {
+        let vignette = raw(
+            id::FIX_VIGNETTE_RADIAL,
+            0,
+            f64s(&[0.1, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5]),
+        );
+        let list = write_list(&[raw(id::GAIN_MAP, 0, vec![0; 16]), vignette.clone()]);
+        let (kept, warnings) = promote_list2(&list).unwrap();
+        assert_eq!(
+            kept.iter().map(Opcode::to_raw).collect::<Vec<_>>(),
+            [vignette]
+        );
+        assert_eq!(
+            warnings,
+            [Warning::OpcodeSkipped {
+                list: 2,
+                id: id::GAIN_MAP,
+                name: "GainMap"
+            }]
+        );
+        // A list-3-only opcode is not promoted out of list 2.
+        let (kept, warnings) = promote_list2(&write_list(&[warp(&[[1.0; 6]])])).unwrap();
+        assert!(kept.is_empty());
+        assert_eq!(warnings.len(), 1);
     }
 
     #[test]

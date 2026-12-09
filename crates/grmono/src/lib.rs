@@ -192,8 +192,9 @@ pub enum Warning {
         id: u32,
         name: &'static str,
     },
-    /// A whole opcode list (1 or 2) was dropped: those lists act on the raw
-    /// mosaic, which the output no longer has.
+    /// A whole opcode list was dropped: list 1, which acts on the raw mosaic
+    /// the output no longer has, or a list 2 or 3 that could not be parsed
+    /// (`count` 0).
     OpcodeListSkipped { list: u8, count: usize },
     /// The file has no AsShotNeutral, so white balance was taken as neutral
     /// (1, 1, 1). Highlights may clip early or late.

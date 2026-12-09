@@ -190,7 +190,11 @@ fn metadata_crop_and_opcodes_carry_over() {
     assert_eq!(
         out.warnings,
         vec![
-            Warning::OpcodeListSkipped { list: 2, count: 1 },
+            Warning::OpcodeSkipped {
+                list: 2,
+                id: id::GAIN_MAP,
+                name: "GainMap"
+            },
             Warning::OpcodeSkipped {
                 list: 3,
                 id: id::GAIN_MAP,
