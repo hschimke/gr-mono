@@ -24,7 +24,7 @@ pub mod tiff;
 
 use std::fmt;
 
-pub use cfa::{CfaImage, CfaPattern, Color};
+pub use cfa::{Cells, CfaImage, CfaPattern, Color};
 pub use mono::MonoImage;
 
 /// How photosites become grey pixels.
@@ -269,6 +269,23 @@ pub fn convert(input: &[u8], opts: &Options) -> Result<Converted, Error> {
         meta,
         mut warnings,
     } = decode::decode(input)?;
+    if cfa.is_xtrans() {
+        match opts.mode {
+            Mode::Merge4 => {
+                return Err(Error::InvalidOptions(
+                    "merge4 needs a 2×2 Bayer file and this one is X-Trans; \
+                     use --mode pixel-local (or --preset best)"
+                        .into(),
+                ))
+            }
+            Mode::PixelLocal => {
+                return Err(Error::InvalidOptions(
+                    "pixel-local does not support X-Trans yet".into(),
+                ))
+            }
+            Mode::Pixel => {}
+        }
+    }
     let mono = match opts.mode {
         Mode::Merge4 => mono::merge4(&cfa, opts.weights),
         Mode::Pixel => mono::pixel(&cfa, opts.weights),

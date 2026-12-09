@@ -52,7 +52,10 @@ fn bayer2<T: Copy>(v: &[T]) -> [[T; 2]; 2] {
 /// the value of `m` on a neutral grey when its first channel clips.
 ///
 /// The output is half the input in each dimension, rounded down.
+///
+/// Bayer only: it panics on any other pattern.
 pub fn merge4(cfa: &CfaImage, weights: Weights) -> MonoImage {
+    assert!(cfa.pattern.is_bayer(), "merge4 needs a 2×2 Bayer pattern");
     let (width, height) = (cfa.width / 2, cfa.height / 2);
     let share = merge4_shares(cfa, weights);
     let scales = bayer2(&cfa.scales());
@@ -111,26 +114,30 @@ fn merge4_shares(cfa: &CfaImage, weights: Weights) -> [[f32; 2]; 2] {
 pub fn pixel(cfa: &CfaImage, weights: Weights) -> MonoImage {
     let n = cfa.neutral;
     let max = n.iter().copied().fold(f32::MIN, f32::max);
-    let mut coef = [[0f32; 2]; 2];
-    let mut range = [[0f32; 2]; 2];
-    for r in 0..2 {
-        for c in 0..2 {
-            let color = cfa.color_at(r, c);
-            coef[r][c] = weights.of(color) * (max / n[color.index()]);
-            range[r][c] = cfa.white - cfa.black_at(r, c);
-        }
+    let (rows, cols) = (cfa.pattern.rows, cfa.pattern.cols);
+    let mut coef = vec![0f32; rows * cols];
+    let mut range = vec![0f32; rows * cols];
+    for (i, &color) in cfa.pattern.colors.iter().enumerate() {
+        coef[i] = weights.of(color) * (max / n[color.index()]);
+        range[i] = cfa.white - cfa.black[i];
     }
-    let black = bayer2(&cfa.black);
+    let black = &cfa.black;
     let width = cfa.width;
 
     let mut data = vec![0f32; width * cfa.height];
     for_each_row(&mut data, width, |y, out| {
         let src = &cfa.samples[y * width..][..width];
-        let (k, b, d) = (coef[y % 2], black[y % 2], range[y % 2]);
+        let at = (y % rows) * cols;
+        let (k, b, d) = (
+            &coef[at..at + cols],
+            &black[at..at + cols],
+            &range[at..at + cols],
+        );
         for (x, (o, &s)) in out.iter_mut().zip(src).enumerate() {
+            let p = x % cols;
             // Divide rather than multiply by a reciprocal, so a site exactly
             // at white gives exactly 1 and blown areas are perfectly flat.
-            *o = (k[x % 2] * ((s as f32 - b[x % 2]) / d[x % 2])).min(1.0);
+            *o = (k[p] * ((s as f32 - b[p]) / d[p])).min(1.0);
         }
     });
     MonoImage {

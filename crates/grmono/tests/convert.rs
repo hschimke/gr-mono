@@ -369,3 +369,48 @@ fn bayer_outputs_are_unchanged() {
     ];
     assert_eq!(digests, EXPECTED, "digests: {digests:?}");
 }
+
+#[test]
+fn xtrans_flat_grey_is_flat_in_pixel_mode() {
+    let dng = SynthDng::xtrans(42, 40).fill(|_, _, _| 0.18).to_bytes();
+    let out = convert(&dng, &opts(Mode::Pixel)).unwrap();
+    assert_eq!((out.width, out.height), (38, 36));
+    assert_flat(&read(&out.dng).1, 0.18, 5e-4);
+}
+
+/// CFAPattern is counted from the ActiveArea corner for X-Trans too, even
+/// when the offset isn't a multiple of the 6×6 repeat.
+#[test]
+fn xtrans_phase_is_read_from_the_active_area_corner() {
+    let mut s = SynthDng::xtrans(44, 41);
+    s.active_area = [1, 4, 41, 44];
+    s.fill(|_, _, c| if c == Color::Red { 0.5 } else { 0.0 });
+    let o = Options {
+        mode: Mode::Pixel,
+        weights: Weights {
+            r: 1.0,
+            g: 0.0,
+            b: 0.0,
+        },
+        ..Options::default()
+    };
+    let out = convert(&s.to_bytes(), &o).unwrap();
+    assert_eq!((out.width, out.height), (40, 40));
+    let px = read(&out.dng).1;
+    for r in 0..40 {
+        for c in 0..40 {
+            let red = s.color_at(r as u32 + 1, c as u32 + 4) == Color::Red;
+            assert_eq!(px[r * 40 + c] > 0.1, red, "({r},{c})");
+        }
+    }
+}
+
+#[test]
+fn merge4_refuses_xtrans_and_names_the_fix() {
+    let dng = SynthDng::xtrans(42, 40).fill(|_, _, _| 0.18).to_bytes();
+    let err = convert(&dng, &opts(Mode::Merge4)).unwrap_err().to_string();
+    assert!(
+        err.contains("X-Trans") && err.contains("pixel-local"),
+        "{err}"
+    );
+}

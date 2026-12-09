@@ -55,6 +55,16 @@ impl SynthDng {
         }
     }
 
+    /// Like [`new`](Self::new), with the X100S's X-Trans pattern and a
+    /// flat black level of 1024.
+    pub fn xtrans(width: u32, height: u32) -> SynthDng {
+        SynthDng {
+            pattern: CfaPattern::from_grid(CfaPattern::XTRANS_X100S),
+            black: [[1024; 2]; 2],
+            ..SynthDng::new(width, height)
+        }
+    }
+
     /// The colour of the full-image photosite at (row, col).
     pub fn color_at(&self, row: u32, col: u32) -> Color {
         let rows = self.pattern.rows as i64;

@@ -199,9 +199,9 @@ fn cfa_pattern(raw: &Ifd) -> Result<CfaPattern, Error> {
         .get(tag::CFA_REPEAT_PATTERN_DIM)
         .and_then(Entry::uints)
         .unwrap_or(vec![2, 2]);
-    if dim != [2, 2] {
+    if dim.len() != 2 || !dim.iter().all(|d| (1..=6).contains(d)) {
         return Err(Error::Unsupported(format!(
-            "CFA repeat pattern {dim:?}; only 2×2 Bayer is supported"
+            "CFA repeat pattern {dim:?}; only 2×2 Bayer and 6×6 X-Trans are supported"
         )));
     }
     let (rows, cols) = (dim[0] as usize, dim[1] as usize);
@@ -529,6 +529,23 @@ mod tests {
         s.height = 10_000;
         s.active_area = [0, 0, 10_000, 20_000];
         assert!(matches!(decode(&s.to_bytes()), Err(Error::Malformed(_))));
+    }
+
+    #[test]
+    fn black_repeat_that_does_not_divide_the_pattern_is_unsupported() {
+        let pattern = CfaPattern::from_grid(CfaPattern::XTRANS_X100S);
+        let mut raw = Ifd::default();
+        raw.set(tag::BLACK_LEVEL_REPEAT_DIM, Entry::shorts(&[4, 4]));
+        raw.set(tag::BLACK_LEVEL, Entry::shorts(&[64; 16]));
+        assert!(matches!(
+            black_levels(&raw, &pattern, 60, 60),
+            Err(Error::Unsupported(_))
+        ));
+        raw.set(tag::BLACK_LEVEL_REPEAT_DIM, Entry::shorts(&[2, 3]));
+        raw.set(tag::BLACK_LEVEL, Entry::shorts(&[1, 2, 3, 4, 5, 6]));
+        let (black, _) = black_levels(&raw, &pattern, 60, 60).unwrap();
+        assert_eq!(black[0..6], [1.0, 2.0, 3.0, 1.0, 2.0, 3.0]);
+        assert_eq!(black[6..12], [4.0, 5.0, 6.0, 4.0, 5.0, 6.0]);
     }
 
     #[test]
