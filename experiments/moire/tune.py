@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from moire import dehum, diffusion, variational
+from moire import dehum, diffusion, hybrid, variational
 from moire.metrics import false_detail, psnr
 from moire.scenes import NEUTRAL, SCENES, mosaic
 
@@ -94,6 +94,16 @@ def main():
             sweep("B_diffusion", diffusion, {"ITERS": [5, 10, 20], "KAPPA_MULT": [0.25, 0.5, 1.0],
                                              "OUTER": [1]},
                   diffusion.diffusion_method, cs, w)
+        if "H" in which:
+            sweep("H_hybrid", hybrid, {"EDGE_TAU": [0.04, 0.08, 0.16], "DISAGREE_TAU": [0.1, 0.2, 0.4, float("inf")]},
+                  hybrid.hybrid_method, cs, w)
+        if "H2" in which:  # extension: DISAGREE_TAU hit the bottom of the grid
+            sweep("H_hybrid", hybrid, {"EDGE_TAU": [0.02, 0.04], "DISAGREE_TAU": [0.0125, 0.025, 0.05, 0.1]},
+                  hybrid.hybrid_method, cs, w)
+        if "HE" in which:
+            sweep("H_edge_only", hybrid, {"EDGE_ONLY_TAU": [0.01, 0.02, 0.04, 0.08],
+                                                   "EDGE_ONLY_DILATE": [9, 17, 25, 33]},
+                  hybrid.edge_only_method, cs, w)
         if "C" in which:
             # Same crops, seeds and iteration count as the benchmark uses.
             sweep("C_variational", variational, {"LAM_TV": [1e-4, 1e-3, 1e-2], "MU_C": [1e-4, 1e-3, 1e-2]},

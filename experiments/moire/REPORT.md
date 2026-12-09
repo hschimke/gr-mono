@@ -35,8 +35,12 @@ Dec 9, 2026 · branch `claude/moire-pattern-analysis-6f2d7c` ·
   brightness detail at Nyquist and colour can't be told apart, so tracking
   each line alone gives up detail. Among the full-size methods it has the
   second-lowest false detail (0.70, after bilinear) and the best red-light score (52.7 dB).
-- **No fixed colour window wins everywhere.** That's the main lesson, and it
-  points to the next experiment (see the end).
+- **No fixed colour window wins everywhere, and switching between two didn't
+  fix that.** The hybrid (H), pixel-local's wide window where hue is smooth
+  and B's narrow one at hue edges, collapsed into B once tuned. Its switch
+  can't tell fine detail from a hue edge well enough: a wrong choice at an
+  edge costs more than the wide window gains on detail. See
+  [The hybrid](#the-hybrid-h).
 
 ## What was built
 
@@ -51,13 +55,14 @@ prototype code, not part of `grmono`.
 | `A_ratio` | The same, but it demodulates colour **ratios**, `LP(u·s)/LP(u)`, then `L = u/(1+c·s)`. | `moire/carrier.py` |
 | `B_diffusion` (`_D`) | A 3×3 binomial kills the exact carriers. Perona–Malik diffusion of the ratio products follows, gated by hue gradients. Seeded from A (or D). | `moire/diffusion.py` |
 | `C_variational` | Fits `u = L·(1 + c1·s1 + c2·s2)` with total variation on hue and a light total variation on L. Solved by monotone gradient descent, from B. | `moire/variational.py` |
+| `H_hybrid`, `H_edge_only` | Blends pixel-local's output (wide window) with B's (narrow window), by a switch that turns on at hue edges. `H_edge_only` uses the gradient of the wide hue field alone; `H_hybrid` also switches where B and the wide field disagree. | `moire/hybrid.py` |
 | `D_dehum` | Each row and column is an audio track, with the grid as hum at Nyquist. A log-domain Kalman/RTS smoother tracks it with jump re-lock, and row/column disagreement triggers a merge 4 fallback. | `moire/dehum.py` |
 
 All of them share one identity, `v = L + C1·s1 + C2·s2` (`moire/cfa.py`), so
 any carrier estimate turns into mono the same way. Five safety tests run
 against every method: clipped highlights, shadow noise, Bayer phase, the red
 filter, and frame borders. All pass except that `pixel` is marked as an
-expected failure on three of them, as designed. 92 tests in all.
+expected failure on three of them, as designed. 106 tests in all.
 
 ## Synthetic benchmark
 
@@ -67,7 +72,7 @@ at 4× and box-filtered to model the photosite aperture. Texture is generated
 directly at 512² as band-limited noise.
 
 Each is scored at three noise levels (none, ISO-like gain 4000 and 400) on
-seeds 2–4. B, C and D were tuned on seeds 0–1 only, on 256² centre crops,
+seeds 2–4. B, C, D and H were tuned on seeds 0–1 only, on 256² centre crops,
 with the same iteration counts as the benchmark
 ([`results/tuning.csv`](results/tuning.csv)). Full rows are in
 [`results/bench.csv`](results/bench.csv).
@@ -86,6 +91,8 @@ output has beyond the truth's, lower is better):
 | B_diffusion | 32.7 | 0.54 | 1.68 | 0.24 s |
 | B_diffusion_D | 32.8 | 0.53 | 1.82 | 0.65 s |
 | C_variational | **33.4** | 0.20 | 4.51 | 53 s |
+| H_hybrid | 32.7 | 0.54 | 1.68 | 0.31 s |
+| H_edge_only | 32.6 | 0.24 | 3.89 | 0.31 s |
 
 (`pixel` averages 37.5 only because it is exact on the neutral scene, 130 dB.
 Everywhere else it is the worst.)
@@ -101,6 +108,8 @@ PSNR by scene:
 | D_dehum | 21.0 | 24.4 | 39.1 | **52.7** | 34.5 | 16.8 |
 | B_diffusion | 26.2 | 23.7 | 36.9 | 50.1 | 35.0 | 24.4 |
 | C_variational | 27.2 | 23.4 | 34.5 | 48.6 | 36.7 | 29.9 |
+| H_hybrid | 26.2 | 23.7 | 36.9 | 50.1 | 35.0 | 24.4 |
+| H_edge_only | 26.7 | 23.7 | 34.0 | 49.9 | 35.0 | 26.2 |
 
 False detail by scene, for the full-size candidates:
 
@@ -112,6 +121,8 @@ False detail by scene, for the full-size candidates:
 | D_dehum | 0.007 | 0.060 | 3.6 | 0.48 | 0.026 | 0.002 |
 | B_diffusion | 0.028 | 0.32 | 6.0 | 3.6 | 0.084 | 0.005 |
 | C_variational | 0.016 | 0.41 | 23.0 | 3.4 | 0.30 | 0.009 |
+| H_hybrid | 0.028 | 0.32 | 6.1 | 3.6 | 0.084 | 0.005 |
+| H_edge_only | 0.026 | 0.32 | 19.2 | 3.7 | 0.084 | 0.006 |
 
 PSNR by noise level:
 
@@ -152,6 +163,44 @@ method built here beats it by 3.2–4.5 dB.
    amplified, so it has no black dots, and it has very little false detail
    anywhere.
 
+### The hybrid (H)
+
+The hypothesis was that one method could keep pixel-local's 31 dB on the
+zone plate and neutral detail, and B's behaviour at colour edges. It didn't.
+
+- **The switch.** `H_edge_only` turns on where the *wide* hue field has a
+  steep gradient, then widens and softens the result. The idea was that
+  brightness detail near Nyquist barely survives the wide window, so it
+  wouldn't trip the switch, while a real hue edge would.
+- **On clean test patterns it works.** The switch averages 0.03 on a zone
+  plate strip and reaches 0.98 at a colour step (`tests/test_hybrid.py`).
+- **On the benchmark, tuning turned it nearly always on.** The best
+  threshold (0.01) and widening (33 photosites) both sit on the edge of the
+  grid; every step towards a less sensitive or narrower switch scored worse, on PSNR and on false detail. Tuned, the
+  switch picks the narrow window on 88% of the zone plate, 58% of neutral
+  detail and all of the texture. It then scores 32.6 dB, below B, with 2.3×
+  B's false detail. Colour edges are worst (34.0 dB, false detail 19
+  against B's 6): where it misses an edge, pixel-local's colour bleeds
+  across it.
+- **What it keeps.** Some of the wide window's gain survives on smooth-hue
+  detail: zone plate 26.7 against B's 26.2, neutral detail 26.2 against
+  24.4. The noise-free mean rises to 35.4 against B's 34.9.
+- **The second trigger.** Fine coloured detail, like text, is averaged
+  away by the wide field, so its gradient never fires there. `H_hybrid` adds
+  a second trigger where B's and the wide field's hue disagree. That fires
+  on coloured text, but just as readily on brightness detail aliased into
+  colour, which looks the same locally. Tuning drove its threshold to the
+  bottom of the grid too, so it picks the narrow window almost everywhere
+  (98–100% on zone plate, text and texture). It is B to within 0.05 dB on
+  every scene.
+- **Why.** A wrong "wide" at an edge costs far more PSNR, and far more
+  invented detail, than a wrong "narrow" on detail. Any local switch built
+  from these two estimates will be tuned towards narrow. Separating fine
+  constant-hue detail from fine hue change needs more information than
+  either window has, which is what C's global fit tries to supply.
+- **On real crops** both hybrids look like B, with no dot pattern by the
+  lights and no black dots.
+
 ## Real GR IV crops
 
 Nine crops, 384² photosites each, picked by eye; the automatic picker chose
@@ -179,6 +228,7 @@ By eye:
   shadows. An earlier setting (λ = 1e-3) turned real grain into a painterly
   wash.
 - **D** looks like merge 4 with less noise: soft, with no artefacts.
+- **H_hybrid and H_edge_only** look like B.
 - **Every neighbour-based method** shows a blocky staircase where a clipped
   light meets its glow. That is the shared clipped-block rule (all four
   sites take merge 4), not the methods. pixel-local has it too.
@@ -199,8 +249,9 @@ to 1.3%, which is why the benchmark uses the grid of the error instead.
 - **Tuning and reporting scenes look alike.** Zone plate and neutral detail
   change only phase and hue offset with the seed. That isn't a leak, but the
   held-out seeds test less than they would for the other scenes.
-- **Tuning stopped at grid edges.** B (5 steps, κ×0.25) and D (Q_K 1e-2)
-  sit on the edge of their grids.
+- **Tuning stopped at grid edges.** B (5 steps, κ×0.25), D (Q_K 1e-2) and
+  both hybrids sit on the edge of their grids. For the hybrids the edge is
+  "always narrow", which is B itself.
 - **A bug distorted D's first tuning.** D's fallback setting, and C's
   weights, were fixed as Python default arguments, so tuning them did
   nothing. This is fixed, re-tuned and covered by `tests/test_tunable.py`.
@@ -213,12 +264,9 @@ to 1.3%, which is why the benchmark uses the grid of the error instead.
 
 ## Recommendation and next experiment
 
-1. **Try one hybrid before porting anything.** Use a wide window
-   (pixel-local's sigma) where hue is smooth, and B's narrow window at hue
-   edges, with B's own hue-edge conductance as the switch. The hypothesis is
-   that it would keep pixel-local's 31 dB on the zone plate and neutral
-   detail and B's edge behaviour. The tuning results show neither fixed
-   width can do both. It is untested.
+1. **Drop the window-switching hybrid.** Tested above, it tunes back into
+   B. Pixel-local's lead on constant-hue detail can't be recovered by a
+   local switch between the two windows.
 2. **Tune against invented detail, not just PSNR,** for example by
    maximising PSNR subject to false detail no worse than bilinear's. Then
    re-run C: it is the method most likely to change rank.
@@ -240,10 +288,12 @@ Then from `experiments/moire`:
 
 ```bash
 uv run pytest
-PYTHONPATH=. uv run python tune.py D B C D2 B2   # training seeds only
+PYTHONPATH=. uv run python tune.py D B C D2 B2 H H2 HE   # training seeds only
 PYTHONPATH=. uv run python run_bench.py
 PYTHONPATH=. uv run python run_real.py
 ```
 
 `tune.py` appends to `results/tuning.csv`, and the best row ever written
-wins, so delete the file first for a clean re-tune.
+wins, so delete the file first for a clean re-tune. `run_bench.py` and
+`run_real.py` take method names to re-run only those, keeping the other
+rows.

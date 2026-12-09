@@ -23,10 +23,12 @@ def run_case(args):
     apply_tuned()
     from moire.registry import METHODS
 
-    scene, seed, iso = args
+    scene, seed, iso, only = args
     cfa, t = mosaic(SCENES[scene](seed), RGGB, NEUTRAL, np.ones(3), iso, 1000 + seed)
     rows = []
     for name, fn in METHODS.items():
+        if only and name not in only:
+            continue
         t0 = time.time()
         o = fn(cfa)
         dt = time.time() - t0
@@ -40,13 +42,22 @@ def run_case(args):
 def main():
     OUT.mkdir(exist_ok=True)
     print("tuned:", apply_tuned())
-    jobs = [(s, seed, iso) for s in SCENES for seed in SEEDS for iso in ISOS]
+    import sys
+    only = set(sys.argv[1:])
+    jobs = [(s, seed, iso, only) for s in SCENES for seed in SEEDS for iso in ISOS]
     with Pool(8) as pool:
         results = pool.map(run_case, jobs, chunksize=1)
+    old = []
+    if only and (OUT / "bench.csv").exists():
+        # Partial run: keep every other method's rows.
+        with open(OUT / "bench.csv") as f:
+            old = [r for r in list(csv.reader(f))[1:] if r[3] not in only]
     with open(OUT / "bench.csv", "w", newline="") as f:
         w = csv.writer(f)
+        w.writerows([])
         w.writerow(["scene", "seed", "iso", "method", "psnr", "band_low", "band_mid", "band_high",
                     "band_nyq", "grid_err", "false_detail", "seconds"])
+        w.writerows(old)
         for rows in results:
             for r in rows:
                 w.writerow([f"{x:.5g}" if isinstance(x, float) else x for x in r])
