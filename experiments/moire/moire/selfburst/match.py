@@ -78,6 +78,8 @@ def find_matches(guide: np.ndarray, noise_var: np.ndarray, patch: int | None = N
     p2nv = P * P * nvbar
     dark = _box(ii_g, ry, rx, P) / P**2 < 2 * np.sqrt(nvbar)
 
+    per = max(K_ // 4, 1)
+    K_ = per * 4
     best_c = np.full((N, K_), np.inf)
     best_oy = np.zeros((N, K_), int)
     best_ox = np.zeros((N, K_), int)
@@ -97,8 +99,15 @@ def find_matches(guide: np.ndarray, noise_var: np.ndarray, patch: int | None = N
             sab = _box(ii_ab, ry, rx, P)
             sbb = _box(ii_g2, cyc, cxc, P)
             _, c = _gain_cost(saa, sbb, sab, p2nv)
-            c = np.where(ok, c, np.inf)
-            worst = np.argmax(best_c, axis=1)
+            # Ties (exact periodicity) go to the nearest copy.
+            c = np.where(ok, c + 1e-6 * (oy * oy + ox * ox), np.inf)
+            # Each offset parity class (even/odd in y and x) has its own quota
+            # of K/4 slots: copies at even offsets only reduce noise, and a
+            # guide derived from the mosaic matches them best, so without a
+            # quota they crowd out the copies that carry other colours.
+            q = ((oy % 2) * 2 + (ox % 2)) * per
+            blk = best_c[:, q:q + per]
+            worst = q + np.argmax(blk, axis=1)
             take = c < best_c[rows, worst]
             r = rows[take]
             best_c[r, worst[take]] = c[take]
