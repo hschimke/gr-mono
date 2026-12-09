@@ -276,3 +276,96 @@ fn rejects_non_dngs_and_bad_weights() {
     // Truncated file: header fine, data gone.
     assert!(convert(&dng[..dng.len() / 2], &Options::default()).is_err());
 }
+
+/// 64-bit FNV-1a: a stable digest of output bytes for the test below.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// Characterisation: Bayer output must stay byte-identical while the CFA
+/// handling is generalised. These digests were recorded at `ae141e9`.
+#[test]
+fn bayer_outputs_are_unchanged() {
+    type Scene = fn(u32, u32, Color) -> f64;
+    let scenes: [Scene; 3] = [
+        |r, c, col| {
+            (0.05 + 0.9 * ((r as f64 + c as f64) / 76.0).min(1.0)) * [1.0, 0.6, 0.3][col.index()]
+        },
+        |_, c, col| {
+            if c < 20 {
+                [0.7, 0.12, 0.05][col.index()]
+            } else {
+                0.3
+            }
+        },
+        |r, c, _| {
+            if r < 6 {
+                1.4
+            } else {
+                0.02 + 0.01 * (c % 7) as f64
+            }
+        },
+    ];
+    let mut digests = Vec::new();
+    for odd in [false, true] {
+        for scene in scenes {
+            let mut s = SynthDng::new(40, 36);
+            if odd {
+                s.active_area = [3, 1, 33, 39];
+            }
+            s.fill(scene);
+            let dng = s.to_bytes();
+            for mode in [Mode::Merge4, Mode::Pixel, Mode::PixelLocal] {
+                for weights in [Weights::NONE, Weights::RED] {
+                    let o = Options {
+                        mode,
+                        weights,
+                        ..Options::default()
+                    };
+                    digests.push(fnv1a(&convert(&dng, &o).unwrap().dng));
+                }
+            }
+        }
+    }
+    const EXPECTED: [u64; 36] = [
+        16789516968009130396,
+        15029004833787522141,
+        4320380404957249493,
+        3269420468371354188,
+        6083817981458087608,
+        1959683060198327419,
+        3040377445276849001,
+        5773179740294160745,
+        9676020751900528876,
+        822775019187741484,
+        17328079594467877156,
+        5928968516530638060,
+        364624002303593329,
+        16007068561489233465,
+        16948585163547394083,
+        1031342747741026567,
+        12253955690725927211,
+        7229403341377254918,
+        7410647375929017768,
+        5477863004698466750,
+        1791501282852746385,
+        18083422177680632742,
+        3401465485694445573,
+        3006679871922951793,
+        2735932149890527159,
+        15451038050789365777,
+        13559011868649863660,
+        4384515468624166341,
+        13523965420862241808,
+        9173788658396155989,
+        81809762287722886,
+        14028336621572073950,
+        7084039991406194845,
+        1211900883258462072,
+        17941713396395801745,
+        11554684447897871949,
+    ];
+    assert_eq!(digests, EXPECTED, "digests: {digests:?}");
+}
