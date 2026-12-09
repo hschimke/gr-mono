@@ -15,6 +15,7 @@ from PIL import Image, ImageDraw, ImageFont
 from scipy.ndimage import uniform_filter, laplace
 
 from params import apply_tuned
+from moire.selfburst.method import selfburst_maps
 from moire.baselines import _blocks, merge4_block, pixel_local
 from moire.cfa import load_dump
 from moire.compose import wb_gains
@@ -74,6 +75,11 @@ def to_png(a, expo):
     return Image.fromarray(img).resize((a.shape[1] * ZOOM, a.shape[0] * ZOOM), Image.NEAREST)
 
 
+def map_png(a, vmax):
+    img = (np.clip(a / vmax, 0, 1) * 255 + 0.5).astype(np.uint8)
+    return Image.fromarray(img).resize((a.shape[1] * ZOOM, a.shape[0] * ZOOM), Image.NEAREST)
+
+
 def sheet(tiles, path):
     cols = 4
     w, h = tiles[0][1].size
@@ -109,11 +115,16 @@ def main():
                 if name not in only:
                     continue
                 t0 = time.time()
-                o = fn(sub)
+                maps = selfburst_maps(sub) if name == "S_selfburst" else None
+                o = maps["mono"] if maps else fn(sub)
                 dt = time.time() - t0
                 rows.append([stem, cname, y, x, name, grid(o[inner]), dt])
                 im = to_png(o[show], expo)
                 tiles.append((name, im))
+                if maps:
+                    # How much of each site was measured from copies, and by how many.
+                    tiles.append(("S coverage (0-1)", map_png(maps["coverage"][show], 1.0)))
+                    tiles.append(("S copies (0-8)", map_png(maps["copies"][show], 8.0)))
                 print(stem, cname, name, f"grid {rows[-1][5]:.3f}", f"{dt:.1f}s", flush=True)
             if only == set(METHODS):
                 sheet(tiles, OUT / f"{stem}_{cname}_sheet.png")
