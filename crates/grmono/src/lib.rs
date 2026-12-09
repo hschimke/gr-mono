@@ -1,12 +1,14 @@
-//! Turn colour Ricoh GR IV DNGs into linear monochrome DNGs without
-//! demosaicing, to preview how a GR IV Monochrome would render a shot.
+//! Turn colour DNGs into linear monochrome DNGs without demosaicing: Ricoh
+//! GR IV files, to preview how a GR IV Monochrome would render a shot, and
+//! those of other 2×2 Bayer and X-Trans cameras.
 //!
 //! The library is bytes in, bytes out: [`convert`] takes the input DNG's
 //! bytes and returns the output DNG's bytes plus any [`Warning`]s. It never
 //! touches the file system and never prints; that is the CLI's job.
 //!
 //! Every output value comes only from the photosites of its own pixel
-//! ([`Mode::Pixel`]) or its own CFA-aligned 2×2 block ([`Mode::Merge4`]).
+//! ([`Mode::Pixel`]) or its own CFA-aligned 2×2 block ([`Mode::Merge4`],
+//! Bayer only).
 //! [`Mode::PixelLocal`] is the one exception: each photosite is scaled by a
 //! gain smoothed from its neighbourhood, but its detail is still its own.
 //! Nothing is interpolated between neighbours, and there is no gamma, sharpening,

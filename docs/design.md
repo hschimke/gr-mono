@@ -37,8 +37,9 @@ Goals
 Non-goals (v1)
 
 - Any colour output.
-- Other cameras or raw formats (keep the input side swappable so they can
-  come later).
+- Proprietary raw formats: convert to DNG first. (Other cameras' DNGs are
+  supported since Dec 9, 2026: see
+  [Wider camera support](#wider-camera-support-dec-9-2026).)
 - A GUI.
 - Recreating Ricoh's Solid and Grainy JPEG looks.
 - An exact spectral match to the Monochrome sensor.
@@ -557,6 +558,52 @@ The same 11 files, in merge 4, pixel and pixel-local:
   including 0, 65535 and jumps of 32768 that wrap in 16-bit prediction.
 - **Uncompressed output is unchanged.** All 33 uncompressed outputs are
   byte-identical to those of the build before this change.
+
+### Wider camera support (Dec 9, 2026)
+
+Planned in
+[docs/superpowers/plans/2026-12-09-wider-camera-support.md](superpowers/plans/2026-12-09-wider-camera-support.md),
+which records the sample survey and the calls below.
+
+- **Any 2×2 Bayer DNG.** `CfaImage` holds an N×M pattern with one black
+  level per pattern position, both still anchored at the ActiveArea corner.
+  BlackLevelRepeatDim must divide the pattern. Bayer output is
+  byte-identical to the build before (checked on synthetic files and on
+  342 real outputs in every mode and filter).
+- **X-Trans** (6×6). Pixel mode works per pattern position. Merge 4 is
+  refused with an error naming pixel-local, never swapped for another mode
+  silently, because the output name says `merge4`. Pixel-local runs on a
+  grid of 3×3 cells with one gain per colour. Cells start at the first
+  offset where every cell holds 2 red, 5 green and 2 blue photosites: one
+  column in on the X100S. Sites outside whole cells use the nearest cell's
+  gains. The gains' reach is set in photosites (4, and 3 for the colour
+  guide), which is exactly the old 2 and 1.5 blocks on Bayer.
+- **OpcodeList2 FixVignetteRadial** moves to the front of OpcodeList3. It
+  is a gain in normalised coordinates, so it applies the same way to the
+  linear mono image, and placing it first keeps it ahead of any warp. Every
+  other list-2 opcode is skipped with a warning; list 1 is still dropped.
+- **Raw files that aren't DNG** in a scanned folder get one note per
+  folder pointing to Adobe DNG Converter. Naming one directly fails with
+  the same advice.
+- The red filter and presets are not retuned per camera.
+
+### Verified on real files, other cameras (Dec 9, 2026)
+
+- **Leica M (Typ 240)**: 24 in-camera DNGs (BGGR, lossless JPEG, no
+  ActiveArea, BlackLevel 0). **Canon EOS 5D Mark III**: 3 DNGs from Adobe DNG
+  Converter. Both convert in every mode and filter with no warnings, and
+  were byte-identical before and after the change.
+- **Fujifilm X100S**: 9 DNGs from Adobe DNG Converter (6×6 X-Trans,
+  FixVignetteRadial in list 2, WarpRectilinear in list 3). All 9 convert in
+  pixel and pixel-local, with and without the red filter, with no
+  warnings, in 0.7 s (pixel) and 2.9 s (pixel-local) for the batch. Merge 4
+  refuses them.
+- **No grid in pixel-local.** On a 180×300 patch of blue sky at 100%, the
+  spread of the 36 X-Trans phase means falls from 18.9 (pixel) to 0.26
+  (pixel-local) 8-bit levels.
+- **Vignetting carried over.** Apple ImageIO applies the promoted opcode:
+  the sky's top-left corner against its top centre goes from 0.73 to 0.92.
+- **Canon CR2s** in the same folder get the note and are left alone.
 
 ### Not yet verified
 

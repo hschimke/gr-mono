@@ -1,5 +1,5 @@
-//! The plain CFA buffer the conversion maths works on. It knows nothing
-//! about DNG or any decoder.
+//! The plain CFA buffer the conversion maths works on: a 2×2 Bayer or 6×6
+//! X-Trans mosaic. It knows nothing about DNG or any decoder.
 
 use crate::Error;
 

@@ -3,6 +3,8 @@
 Turn colour Ricoh GR IV DNGs into linear **monochrome DNGs** without
 demosaicing, to preview how a GR IV Monochrome would render your own shots.
 The output is a raw file you edit in Lightroom like a real Monochrome file.
+Colour DNGs from other cameras become mono raw files the same way: see
+[Cameras](#cameras).
 
 The design is in [docs/design.md](docs/design.md), and its
 [implementation notes](docs/design.md#implementation-notes) list where the
@@ -62,6 +64,29 @@ Outputs are named `<stem>_mono-<mode>[-<filter>].dng`. Originals are never
 modified. Folders are scanned at the top level only. Already-mono DNGs,
 including earlier outputs, are skipped. The exit status is non-zero if any
 file failed.
+
+## Cameras
+
+| Camera | Files | Modes |
+|---|---|---|
+| Ricoh GR IV | in-camera DNG | all |
+| Leica M (Typ 240) | in-camera DNG | all |
+| Canon EOS 5D Mark III | DNG from Adobe DNG Converter | all |
+| Fujifilm X100S (X-Trans) | DNG from Adobe DNG Converter | `pixel` and `pixel-local` only |
+
+These are the cameras checked on real files. Any other colour DNG with a
+2×2 Bayer filter should work in every mode.
+
+- **X-Trans.** Merge 4 needs a 2×2 Bayer filter, so it refuses X-Trans
+  files with an error. That includes the default mode and `--preset night`.
+  Use `--preset best` or `--mode pixel-local`. Pixel-local works on 3×3
+  cells for X-Trans and leaves no grid.
+- **Other raw formats** (CR2, NEF, RAF, ARW and so on) aren't read. Convert
+  them to DNG first, for example with Adobe DNG Converter. A folder scan
+  prints one note for each folder that has such files.
+- **The red filter and the presets** were tuned on the GR IV. Other
+  cameras' colour filters differ, so the same settings can give somewhat
+  different tones.
 
 ## Layout
 
