@@ -19,10 +19,13 @@ from scipy.ndimage import map_coordinates, spline_filter
 
 PATCH = 8
 STRIDE = 4
-SEARCH = 32
+SEARCH = 42
 K = 8
 GAIN_MIN, GAIN_MAX = 0.25, 4.0
 LK_STEPS = 2
+MIN_OFFSET = None   # copies must be at least this far (Chebyshev); None = half a patch
+MAX_UNEXPLAINED = 0.1  # a copy must explain all but this fraction of the patch's structure
+TEX_MIN = 4.0       # a reference patch needs this much structure (× its noise) to be matched
 
 
 @dataclass
@@ -34,6 +37,7 @@ class Matches:
     gain: np.ndarray    # (N, K) copy ≈ gain × reference
     cost: np.ndarray    # (N, K) noise-normalised; ~1 for a perfect match, inf if none
     patch: int = PATCH
+    struct: np.ndarray | None = None  # (N, K) in [0, 1]: how fully the copy explains the patch's structure
 
 
 def _ii(a):
@@ -76,8 +80,12 @@ def find_matches(guide: np.ndarray, noise_var: np.ndarray, patch: int | None = N
     saa = _box(ii_g2, ry, rx, P)
     nvbar = np.maximum(_box(ii_nv, ry, rx, P) / P**2, 1e-12)
     p2nv = P * P * nvbar
-    dark = _box(ii_g, ry, rx, P) / P**2 < 2 * np.sqrt(nvbar)
+    mean_a = _box(ii_g, ry, rx, P) / P**2
+    ac = saa - P * P * mean_a**2
+    # Too dark, or too little structure to say where it repeats (B is fine there).
+    dark = (mean_a < 2 * np.sqrt(nvbar)) | (ac < TEX_MIN * p2nv)
 
+    min_off = P // 2 if MIN_OFFSET is None else MIN_OFFSET
     per = max(K_ // 4, 1)
     K_ = per * 4
     best_c = np.full((N, K_), np.inf)
@@ -88,8 +96,8 @@ def find_matches(guide: np.ndarray, noise_var: np.ndarray, patch: int | None = N
     rows = np.arange(N)
     for oy in range(max(-S, -(H - P)), min(S, H - P) + 1):
         for ox in range(max(-S, -(W - P)), min(S, W - P) + 1):
-            if oy == 0 and ox == 0:
-                continue
+            if max(abs(oy), abs(ox)) < min_off:
+                continue  # an overlapping shift of a smooth patch is interpolation, not repetition
             cy, cx = ry + oy, rx + ox
             ok = (cy >= 0) & (cy <= H - P) & (cx >= 0) & (cx <= W - P) & ~dark
             if not ok.any():
@@ -114,8 +122,8 @@ def find_matches(guide: np.ndarray, noise_var: np.ndarray, patch: int | None = N
             best_oy[r, worst[take]] = oy
             best_ox[r, worst[take]] = ox
 
-    dy, dx, gain, cost = _refine(g, ry, rx, best_oy, best_ox, best_c, P, nvbar)
-    return Matches(ry, rx, dy, dx, gain, cost, P)
+    dy, dx, gain, cost, struct = _refine(g, ry, rx, best_oy, best_ox, best_c, P, nvbar)
+    return Matches(ry, rx, dy, dx, gain, cost, P, struct)
 
 
 def _patches(img, y0, x0, P):
@@ -183,6 +191,28 @@ def _refine(g, ry, rx, oy, ox, c0, P, nvbar):
     gain, cost = _gain_cost(saa, (B * B).sum((-1, -2)), (A * B).sum((-1, -2)), p2nv)
     dyo, dxo = Y - ry[:, None] + fy, X - rx[:, None] + fx
     # A neighbour offset refined onto the reference itself is not a copy.
-    valid &= (np.abs(dyo) >= 0.75) | (np.abs(dxo) >= 0.75)
+    mo = P // 2 if MIN_OFFSET is None else MIN_OFFSET
+    valid &= np.maximum(np.abs(dyo), np.abs(dxo)) >= max(mo - 1, 0.75)
+    res = ((B - gain[..., None, None] * A) ** 2).sum((-1, -2))
+    ac = ((A - A.mean((-1, -2), keepdims=True)) ** 2).sum((-1, -2)) * gain**2
+    # Within the noise is not enough where the patch has little structure:
+    # the copy must explain most of the structure there is.
+    # A smooth ramp, not a cut: 1 below half the limit, 0 at the limit, so a
+    # match near the limit can't flip the output on rounding.
+    struct = np.clip(2 - 2 * res / np.maximum(MAX_UNEXPLAINED * ac, 1e-30), 0, 1)
+    valid &= struct > 0
     cost = np.where(valid, cost, np.inf)
-    return (Y - ry[:, None] + fy, X - rx[:, None] + fx, np.where(valid, gain, 1.0), cost)
+    # Duplicates: different integer starts that refined onto the same copy.
+    # Keep the cheapest within 0.75 photosites; the rest would land a fraction
+    # off a site and fake colour coverage.
+    order = np.argsort(cost, axis=1)
+    sy, sx = np.take_along_axis(dyo, order, 1), np.take_along_axis(dxo, order, 1)
+    sc = np.take_along_axis(cost, order, 1)
+    for j in range(1, K_):
+        near = (np.abs(sy[:, :j] - sy[:, j:j + 1]) < 0.75) & (np.abs(sx[:, :j] - sx[:, j:j + 1]) < 0.75) \
+            & np.isfinite(sc[:, :j])
+        sc[:, j] = np.where(near.any(1), np.inf, sc[:, j])
+    cost = np.empty_like(cost)
+    np.put_along_axis(cost, order, sc, 1)
+    return (Y - ry[:, None] + fy, X - rx[:, None] + fx, np.where(valid, gain, 1.0), cost,
+            np.where(np.isfinite(cost), struct, 0.0))

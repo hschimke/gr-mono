@@ -5,6 +5,7 @@ from .dehum import dehum_method
 from .diffusion import diffusion_method
 from .variational import variational_method
 from .hybrid import edge_only_method, hybrid_method
+from .selfburst.method import selfburst_method
 
 METHODS = {
     "merge4_up": merge4_up,
@@ -20,4 +21,5 @@ METHODS = {
     "H_hybrid": hybrid_method,
     # The hue-edge switch alone, untouched by the disagreement trigger.
     "H_edge_only": edge_only_method,
+    "S_selfburst": selfburst_method,
 }

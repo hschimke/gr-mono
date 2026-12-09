@@ -10,7 +10,8 @@ RGGB = np.array([[0, 1], [1, 2]]); W1 = np.ones(3)
 
 def _periodic_rgb(px=7, py=9, n=128):
     y, x = np.mgrid[:n, :n]
-    base = 0.4 + 0.25 * np.sin(2 * np.pi * x / px) * np.sin(2 * np.pi * y / py)
+    f = lambda t: np.sin(2 * np.pi * t) + 0.5 * np.cos(4 * np.pi * t)   # no half-period symmetry
+    base = 0.4 + 0.15 * f(x / px) * f(y / py)
     return np.stack([base * 0.9, base * 0.5, base * 0.3 + 0.1 * np.cos(2 * np.pi * x / px)], -1) * NEUTRAL
 
 
