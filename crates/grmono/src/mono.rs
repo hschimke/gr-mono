@@ -38,6 +38,11 @@ fn for_each_row<T: Send>(data: &mut [T], width: usize, f: impl Fn(usize, &mut [T
         .for_each(|(y, row)| f(y, row));
 }
 
+/// A 2×2 pattern's per-position values as `[row][col]`.
+fn bayer2<T: Copy>(v: &[T]) -> [[T; 2]; 2] {
+    [[v[0], v[1]], [v[2], v[3]]]
+}
+
 /// Merge 4: one grey pixel per 2×2 block.
 ///
 /// The two greens are averaged so each colour counts once:
@@ -50,14 +55,14 @@ fn for_each_row<T: Send>(data: &mut [T], width: usize, f: impl Fn(usize, &mut [T
 pub fn merge4(cfa: &CfaImage, weights: Weights) -> MonoImage {
     let (width, height) = (cfa.width / 2, cfa.height / 2);
     let share = merge4_shares(cfa, weights);
-    let scales = cfa.scales();
+    let scales = bayer2(&cfa.scales());
     let mut coef = [[0f32; 2]; 2];
     for r in 0..2 {
         for c in 0..2 {
             coef[r][c] = share[r][c] * scales[r][c];
         }
     }
-    let black = cfa.black;
+    let black = bayer2(&cfa.black);
 
     let mut data = vec![0f32; width * height];
     for_each_row(&mut data, width, |y, out| {
@@ -85,7 +90,7 @@ fn merge4_shares(cfa: &CfaImage, weights: Weights) -> [[f32; 2]; 2] {
     let sum = weights.r + weights.g + weights.b;
     let n = cfa.neutral_unit();
     let m_white = (weights.r * n[0] + weights.g * n[1] + weights.b * n[2]) / sum;
-    cfa.pattern.map(|row| {
+    bayer2(&cfa.pattern.colors).map(|row| {
         row.map(|color| {
             let share = match color {
                 crate::Color::Green => weights.g / 2.0,
@@ -110,12 +115,12 @@ pub fn pixel(cfa: &CfaImage, weights: Weights) -> MonoImage {
     let mut range = [[0f32; 2]; 2];
     for r in 0..2 {
         for c in 0..2 {
-            let color = cfa.pattern[r][c];
+            let color = cfa.color_at(r, c);
             coef[r][c] = weights.of(color) * (max / n[color.index()]);
-            range[r][c] = cfa.white - cfa.black[r][c];
+            range[r][c] = cfa.white - cfa.black_at(r, c);
         }
     }
-    let black = cfa.black;
+    let black = bayer2(&cfa.black);
     let width = cfa.width;
 
     let mut data = vec![0f32; width * cfa.height];
@@ -215,7 +220,8 @@ pub fn pixel_local(cfa: &CfaImage, weights: Weights) -> MonoImage {
 
     // Pass 1: on the block grid, each position's normalised value, merge 4
     // before its clamp at white, and which blocks have no clipped photosite.
-    let scales = cfa.scales();
+    let scales = bayer2(&cfa.scales());
+    let black = bayer2(&cfa.black);
     let share = merge4_shares(cfa, weights);
     let mut v = [(); 4].map(|_| vec![0f32; blocks]);
     let mut m = vec![0f32; blocks];
@@ -229,7 +235,7 @@ pub fn pixel_local(cfa: &CfaImage, weights: Weights) -> MonoImage {
                 if s >= cfa.white {
                     ok[i] = false;
                 }
-                vp[i] = (s - cfa.black[r][c]) * scales[r][c];
+                vp[i] = (s - black[r][c]) * scales[r][c];
                 m[i] += share[r][c] * vp[i];
             }
         }
@@ -271,7 +277,7 @@ pub fn pixel_local(cfa: &CfaImage, weights: Weights) -> MonoImage {
 
     // Pass 2: gains, from neighbours of similar colour.
     let max = cfa.neutral.iter().copied().fold(f32::MIN, f32::max);
-    let wb = [0, 1, 2, 3].map(|p| max / cfa.neutral[cfa.pattern[p / 2][p % 2].index()]);
+    let wb = [0, 1, 2, 3].map(|p| max / cfa.neutral[cfa.color_at(p / 2, p % 2).index()]);
     let reach = (3.0 * LOCAL_GAIN_SIGMA).ceil() as isize;
     let taps: Vec<(isize, isize, f32)> = (-reach..=reach)
         .flat_map(|dy| (-reach..=reach).map(move |dx| (dy, dx)))
@@ -333,7 +339,7 @@ pub fn pixel_local(cfa: &CfaImage, weights: Weights) -> MonoImage {
     let mut data = vec![0f32; width * cfa.height];
     for_each_row(&mut data, width, |r, out| {
         let by = (r / 2).min(bh - 1);
-        let b = cfa.black[r % 2];
+        let b = black[r % 2];
         for (c, o) in out.iter_mut().enumerate() {
             let bx = (c / 2).min(bw - 1);
             let i = by * bw + bx;
@@ -416,6 +422,7 @@ fn blur(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cfa::CfaPattern;
     use crate::Color::{self, *};
 
     const W: f32 = 16383.0;
@@ -445,8 +452,8 @@ mod tests {
             width: w,
             height: h,
             samples,
-            pattern,
-            black,
+            pattern: CfaPattern::bayer(pattern),
+            black: black.concat(),
             white: W,
             neutral,
         };

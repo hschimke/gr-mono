@@ -24,7 +24,7 @@ pub mod tiff;
 
 use std::fmt;
 
-pub use cfa::{CfaImage, Color};
+pub use cfa::{CfaImage, CfaPattern, Color};
 pub use mono::MonoImage;
 
 /// How photosites become grey pixels.

@@ -3,7 +3,7 @@
 
 use crate::opcodes::{write_list, RawOpcode};
 use crate::tiff::{self, tag, ty, Entry, Ifd};
-use crate::Color;
+use crate::{CfaPattern, Color};
 
 /// A colour CFA DNG under construction. Fields are public so tests can set
 /// exactly the case they need.
@@ -14,7 +14,7 @@ pub struct SynthDng {
     /// ActiveArea as top, left, bottom, right.
     pub active_area: [u32; 4],
     /// CFAPattern counted from the ActiveArea corner.
-    pub pattern: [[Color; 2]; 2],
+    pub pattern: CfaPattern,
     /// BlackLevel per 2×2 position of the active area (BlackLevelRepeatDim 2×2).
     pub black: [[u16; 2]; 2],
     pub white: u16,
@@ -40,7 +40,7 @@ impl SynthDng {
             width,
             height,
             active_area: [2, 2, height - 2, width - 2],
-            pattern: [[Color::Red, Color::Green], [Color::Green, Color::Blue]],
+            pattern: CfaPattern::bayer([[Color::Red, Color::Green], [Color::Green, Color::Blue]]),
             black: [[512, 514], [510, 512]],
             white: 16383,
             neutral: [0.45, 1.0, 0.62],
@@ -57,9 +57,11 @@ impl SynthDng {
 
     /// The colour of the full-image photosite at (row, col).
     pub fn color_at(&self, row: u32, col: u32) -> Color {
-        let r = (row as i64 - self.active_area[0] as i64).rem_euclid(2) as usize;
-        let c = (col as i64 - self.active_area[1] as i64).rem_euclid(2) as usize;
-        self.pattern[r][c]
+        let rows = self.pattern.rows as i64;
+        let cols = self.pattern.cols as i64;
+        let r = (row as i64 - self.active_area[0] as i64).rem_euclid(rows) as usize;
+        let c = (col as i64 - self.active_area[1] as i64).rem_euclid(cols) as usize;
+        self.pattern.at(r, c)
     }
 
     /// The black level of the full-image photosite at (row, col).
@@ -106,12 +108,17 @@ impl SynthDng {
         ifd.set(tag::ORIENTATION, Entry::shorts(&[self.orientation]));
         ifd.set(tag::SAMPLES_PER_PIXEL, Entry::shorts(&[1]));
         ifd.set(tag::PLANAR_CONFIGURATION, Entry::shorts(&[1]));
-        ifd.set(tag::CFA_REPEAT_PATTERN_DIM, Entry::shorts(&[2, 2]));
-        let p = self.pattern.map(|r| r.map(|c| c.index() as u8));
         ifd.set(
-            tag::CFA_PATTERN,
-            Entry::bytes(&[p[0][0], p[0][1], p[1][0], p[1][1]]),
+            tag::CFA_REPEAT_PATTERN_DIM,
+            Entry::shorts(&[self.pattern.rows as u16, self.pattern.cols as u16]),
         );
+        let p: Vec<u8> = self
+            .pattern
+            .colors
+            .iter()
+            .map(|c| c.index() as u8)
+            .collect();
+        ifd.set(tag::CFA_PATTERN, Entry::bytes(&p));
         ifd.set(tag::DNG_VERSION, Entry::bytes(&[1, 4, 0, 0]));
         ifd.set(tag::DNG_BACKWARD_VERSION, Entry::bytes(&[1, 3, 0, 0]));
         ifd.set(tag::UNIQUE_CAMERA_MODEL, Entry::ascii("RICOH GR IV"));

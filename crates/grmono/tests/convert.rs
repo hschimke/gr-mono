@@ -3,7 +3,7 @@
 use grmono::opcodes::{id, RawOpcode};
 use grmono::synth::SynthDng;
 use grmono::tiff::{tag, Ifd, Tiff};
-use grmono::{convert, Color, Error, Mode, Options, Warning, Weights};
+use grmono::{convert, CfaPattern, Color, Error, Mode, Options, Warning, Weights};
 
 const BLACK: f64 = 1024.0;
 const SPAN: f64 = 65535.0 - 1024.0;
@@ -100,7 +100,7 @@ fn every_bayer_phase_is_read_from_cfa_pattern() {
         [[Green, Blue], [Red, Green]],
     ] {
         let mut s = SynthDng::new(12, 12);
-        s.pattern = pattern;
+        s.pattern = CfaPattern::bayer(pattern);
         s.neutral = [1.0, 1.0, 1.0];
         s.fill(|_, _, c| if c == Blue { 0.9 } else { 0.0 });
         let out = convert(&s.to_bytes(), &opts(Mode::Pixel)).unwrap();
