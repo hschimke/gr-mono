@@ -335,9 +335,11 @@ control over LinearRaw, SamplesPerPixel = 1 and opcode lists.
 gaps in tag coverage don't matter. Pixel data is decoded natively when it is
 uncompressed (strips or tiles, 1–16 bits). Anything compressed goes to
 rawler, behind the default-on `rawler` feature. So the whole library already
-builds for WebAssembly and converts uncompressed DNGs there. Whether GR IV
-DNGs are uncompressed is still a step-0 question. The GR III's are, as far as
-I know.
+builds for WebAssembly and converts uncompressed DNGs there. Step 0 found
+that GR IV DNGs are **lossless-JPEG compressed** (Compression 7), so real
+files always need rawler. A WebAssembly build without it cannot convert
+them; the web build needs rawler compiled to WebAssembly, or a native
+lossless-JPEG decoder.
 
 **CFA phase, answered.** rawler *does* shift CFAPattern, into full-image
 coordinates. grmono doesn't use rawler's pattern. It crops to the ActiveArea
@@ -376,17 +378,34 @@ caught per file.
 total copied tag bytes. Images over 400M photosites are refused before
 allocation. Non-finite crops are ignored.
 
+### Verified on real files (Dec 8, 2026)
+
+11 GR IV DNGs, including 3 portrait shots and 2 night shots:
+
+- **Step 0.** All are 6304×4224, 14-bit, lossless-JPEG compressed, with
+  CFAPattern RGGB (0, 1, 1, 2), ActiveArea 34, 26, 4194, 6250 (even
+  offset), DefaultCrop 28, 24 + 6192×4128, a 2×2 BlackLevel and no opcode
+  lists. BlackLevel is 64 (WhiteLevel about 16317) on most files, but 1024
+  (WhiteLevel about 15353) on the two night shots, R0000508 and R0000509.
+  BlackLevelDeltaH/V and LinearizationTable are absent.
+- **The rawler path on real compressed data.** All 11 converted in merge 4
+  with no warnings, in 2.7 s in all. Three were also converted in pixel mode.
+- **Skip rules.** A second run skipped all 11, and a run over the output
+  folder skipped every file as already monochrome.
+- **Apple ImageIO** opens every merge 4 and pixel output. The rendered
+  tones look right, and portrait shots (Orientation 6) display upright.
+- **Pixel mode against merge 4.** At 100% on a red traffic light, pixel mode
+  shows the expected filter grid and merge 4 does not.
+
 ### Not yet verified
 
-These need real files or tools that weren't available while building:
+These need tools or files that weren't available while building:
 
-- Step 0 on real GR IV DNGs: run the `inspect` example on 2–3 files,
-  including a high-ISO and a portrait shot.
 - `dng_validate` on each kind of output: merge 4, pixel, and with an
-  OpcodeList3.
+  OpcodeList3. No sample so far carries an opcode list.
 - Lightroom, and Photos in a throwaway library. Apple's ImageIO (the engine
-  behind Photos and Quick Look) does open the synthetic outputs and honours
-  their crop.
-- The rawler path on real compressed data. It is only tested on
-  uncompressed files, where it matches the native decoder exactly.
-- The by-eye blown-sky check in pixel mode.
+  behind Photos and Quick Look) opens both synthetic and real outputs and
+  honours their crop.
+- That rawler's decode of real files is exact. There is no second decoder
+  to compare it with on compressed data.
+- The by-eye blown-sky check in pixel mode. No sample has a blown sky.
