@@ -78,28 +78,45 @@ RATIO_TRUST = 0.2  # carrier factor below which a site's own value is distrusted
 
 
 def estimate_ratio_carriers(cfa: Cfa, k: np.ndarray = BINOMIAL9, blend_sigma: float = 2.0):
-    """(C1, C2) via colour *ratios*: c = LP(u*s)/LP(u) is constant under
+    """(C1, C2, L) via colour *ratios*: c = LP(u*s)/LP(u) is constant under
     constant hue however the brightness varies, so luminance detail is not
     mistaken for colour. L = u / (1 + c1*s1 + c2*s2) is then exact per site.
     Where that factor is small (a weak channel) the site's own value is
     trusted less and the additive estimate takes over."""
     u = wb_domain(cfa)
     ok = ~blocks_of(cfa.clipped)
-    s1, s2 = carriers(cfa.pattern, u.shape)
+    s1, _ = carriers(cfa.pattern, u.shape)
     h, vv = axis_carriers(cfa.pattern, u.shape)
     base = lowpass(u, ok, k)
     P1, Ph, Pv = lowpass(u * s1, ok, k), 2 * lowpass(u * h, ok, k), 2 * lowpass(u * vv, ok, k)
-    floor = 1e-4
-    dark = base < floor
+    return from_products(cfa, u, base, P1, Ph, Pv, blend_sigma)
+
+
+def ratios(base, P1, Ph, Pv, blend_sigma: float = 2.0):
+    """Hue fields c1, c2 from low-passed products; zero where it's dark."""
+    dark = base < 1e-4
     den = np.where(dark, 1.0, base)
     c1 = np.where(dark, 0.0, P1 / den)
     c2 = np.where(dark, 0.0, blend_axes(Ph / den, Pv / den, blend_sigma))
+    return c1, c2, dark
+
+
+def luminance_from_ratios(cfa: Cfa, u, c1, c2, dark, L_add):
+    """L = u / (1 + c.s), trusted by the size of that factor; the additive
+    estimate L_add fills in weak sites."""
+    s1, s2 = carriers(cfa.pattern, u.shape)
     f = 1 + c1 * s1 + c2 * s2
     L_mul = u / np.where(np.abs(f) < 1e-3, 1e-3, f)
-    L_add = u - P1 * s1 - blend_axes(Ph, Pv, blend_sigma) * s2
     t = f * f / (f * f + RATIO_TRUST**2)
     t = np.where(dark | (f <= 0), 0.0, t)
-    L = t * L_mul + (1 - t) * L_add
+    return t * L_mul + (1 - t) * L_add
+
+
+def from_products(cfa: Cfa, u, base, P1, Ph, Pv, blend_sigma: float = 2.0):
+    s1, s2 = carriers(cfa.pattern, u.shape)
+    c1, c2, dark = ratios(base, P1, Ph, Pv, blend_sigma)
+    L_add = u - P1 * s1 - blend_axes(Ph, Pv, blend_sigma) * s2
+    L = luminance_from_ratios(cfa, u, c1, c2, dark, L_add)
     return c1 * L, c2 * L, L
 
 
