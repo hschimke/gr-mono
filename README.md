@@ -21,9 +21,10 @@ grmono ~/Pictures/GR/2026-12-05/
 ```
 grmono [OPTIONS] <INPUT>...
 
+  --preset <best|day|night> settings that suit most shots of that kind
   --mode <merge4|pixel|pixel-local>
                             conversion mode            [default: merge4]
-  --filter <none|red>       filter emulation preset    [default: none]
+  --filter <none|red>       colour filter to emulate   [default: none]
   --weights <R,G,B>         custom channel weights (overrides --filter)
   --out-dir <DIR>           where to write             [default: next to input]
   --overwrite               replace existing outputs   [default: skip them]
@@ -38,6 +39,19 @@ grmono [OPTIONS] <INPUT>...
   the same tones as merge 4. It is the one mode that looks at neighbouring
   photosites, which only set the gains: see the
   [design](docs/design.md#pixel-with-local-gains).
+
+If you don't want to pick, use a preset. They come from comparing every
+mode on 30 GR IV samples:
+
+| Preset | Same as | For |
+|---|---|---|
+| `best` | `--mode pixel-local` | Most shots. Full size, no grid, sharper than merge 4. |
+| `day` | `--mode pixel-local --filter red` | Daylight, especially blue sky and clouds. Darkens blue and green, so skin and red objects come out lighter. |
+| `night` | `--mode merge4` | High ISO and artificial light. Averaging four photosites halves the noise, and there is no grid in the glow around lights, where pixel-local still leaves a little. |
+
+`--mode`, `--filter` and `--weights` override the preset's choices, so
+`--preset day --filter none` is `best`. Outputs keep their usual names,
+so a preset's output is the same file as the equivalent flags'.
 
 Pixels are stored with lossless JPEG, as the camera does; `--uncompressed`
 turns that off. Compressed files come out at about 68% of the size in

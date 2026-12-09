@@ -31,16 +31,26 @@ struct Cli {
     #[arg(required = true, value_name = "INPUT")]
     inputs: Vec<PathBuf>,
 
+    /// Settings that did best across the sample shots: best = pixel-local,
+    /// no filter (sharp, full size, no grid: the safe pick for most shots);
+    /// day = pixel-local with the red filter (darker blue skies, brighter
+    /// clouds); night = merge4, no filter (four photosites per pixel halve
+    /// high-ISO noise, with no grid around lights). --mode, --filter and
+    /// --weights override the preset's choices.
+    #[arg(long, value_enum)]
+    preset: Option<PresetArg>,
+
     /// Conversion mode: merge4 = one pixel per 2×2 block (clean, quarter
     /// size); pixel = one pixel per photosite (full size, filter grid on
     /// saturated colours); pixel-local = one pixel per photosite with
     /// local gains (full size, no grid; neighbours set each site's gain).
-    #[arg(long, value_enum, default_value_t = ModeArg::Merge4)]
-    mode: ModeArg,
+    /// [default: merge4, or the preset's]
+    #[arg(long, value_enum)]
+    mode: Option<ModeArg>,
 
-    /// Filter emulation preset.
-    #[arg(long, value_enum, default_value_t = FilterArg::None)]
-    filter: FilterArg,
+    /// Colour filter to emulate. [default: none, or the preset's]
+    #[arg(long, value_enum)]
+    filter: Option<FilterArg>,
 
     /// Custom red, green and blue channel weights, e.g. 1,0.3,0.1.
     /// Overrides --filter.
@@ -66,14 +76,32 @@ struct Cli {
     compress: bool,
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum PresetArg {
+    Best,
+    Day,
+    Night,
+}
+
+impl PresetArg {
+    /// The mode and filter each preset stands for.
+    fn settings(self) -> (ModeArg, FilterArg) {
+        match self {
+            PresetArg::Best => (ModeArg::PixelLocal, FilterArg::None),
+            PresetArg::Day => (ModeArg::PixelLocal, FilterArg::Red),
+            PresetArg::Night => (ModeArg::Merge4, FilterArg::None),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum ModeArg {
     Merge4,
     Pixel,
     PixelLocal,
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum FilterArg {
     None,
     Red,
@@ -107,12 +135,15 @@ struct Plan {
 
 impl Plan {
     fn from(cli: &Cli) -> Plan {
-        let mode = match cli.mode {
+        let (preset_mode, preset_filter) = cli
+            .preset
+            .map_or((ModeArg::Merge4, FilterArg::None), PresetArg::settings);
+        let mode = match cli.mode.unwrap_or(preset_mode) {
             ModeArg::Merge4 => Mode::Merge4,
             ModeArg::Pixel => Mode::Pixel,
             ModeArg::PixelLocal => Mode::PixelLocal,
         };
-        let filter = match cli.filter {
+        let filter = match cli.filter.unwrap_or(preset_filter) {
             FilterArg::None => Filter::None,
             FilterArg::Red => Filter::Red,
         };
@@ -368,6 +399,48 @@ mod tests {
         assert_eq!(
             name(&["--out-dir", "/out"]),
             Path::new("/out/R0001234_mono-merge4.dng")
+        );
+    }
+
+    #[test]
+    fn presets_pick_mode_and_filter() {
+        let input = Path::new("/photos/R0001234.DNG");
+        let name = |args: &[&str]| plan(args).output_for(input);
+        assert_eq!(
+            name(&["--preset", "best"]),
+            Path::new("/photos/R0001234_mono-pixel-local.dng")
+        );
+        assert_eq!(
+            name(&["--preset", "day"]),
+            Path::new("/photos/R0001234_mono-pixel-local-red.dng")
+        );
+        assert_eq!(plan(&["--preset", "day"]).options.weights, Weights::RED);
+        assert_eq!(
+            name(&["--preset", "night"]),
+            Path::new("/photos/R0001234_mono-merge4.dng")
+        );
+        assert_eq!(plan(&["--preset", "night"]).options.weights, Weights::NONE);
+    }
+
+    #[test]
+    fn explicit_flags_override_the_preset() {
+        let input = Path::new("/photos/R0001234.DNG");
+        let name = |args: &[&str]| plan(args).output_for(input);
+        assert_eq!(
+            name(&["--preset", "day", "--filter", "none"]),
+            Path::new("/photos/R0001234_mono-pixel-local.dng")
+        );
+        assert_eq!(
+            name(&["--preset", "night", "--mode", "pixel-local"]),
+            Path::new("/photos/R0001234_mono-pixel-local.dng")
+        );
+        assert_eq!(
+            name(&["--preset", "day", "--mode", "merge4"]),
+            Path::new("/photos/R0001234_mono-merge4-red.dng")
+        );
+        assert_eq!(
+            name(&["--preset", "day", "--weights", "1,0.5,0"]),
+            Path::new("/photos/R0001234_mono-pixel-local-w1_0.5_0.dng")
         );
     }
 
