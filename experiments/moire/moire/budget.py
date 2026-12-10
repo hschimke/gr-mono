@@ -5,6 +5,8 @@ running, and the caller records a failure."""
 from __future__ import annotations
 
 import multiprocessing as mp
+import os
+import signal
 import time
 import traceback
 from typing import Callable, TypeVar
@@ -14,6 +16,7 @@ _CTX = mp.get_context("fork")
 
 
 def _child(fn, conn) -> None:
+    os.setpgrp()   # own process group, so a timeout also stops what fn started
     try:
         conn.send(("ok", fn()))
     except BaseException as e:  # noqa: BLE001 - reported to the parent
@@ -31,9 +34,17 @@ def run(fn: Callable[[], T], seconds: float) -> tuple[T | None, float, bool]:
     child.close()
     ready = parent.poll(seconds)
     if not ready:
-        p.terminate(); p.join(2)
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        p.join(2)
         if p.is_alive():
-            p.kill(); p.join()
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            p.join()
         return None, time.time() - t0, True
     try:
         kind, value = parent.recv()

@@ -12,6 +12,18 @@ def test_ca_recovers_planted_magnification():
     assert abs(fit.k["R"] - 0.002) < 0.0005 and abs(fit.k["B"]) < 0.0005
 
 
+def test_ca_shift_unbiased_near_threshold():
+    # Phase correlation with a parabolic peak pulls small shifts toward 0;
+    # the gate's threshold is 0.25 photosite, so it must read 0.25 and 0.5.
+    planes = synthetic_block_planes(seed=0, shape=(1024, 1536))
+    rmax = np.hypot(511.5, 767.5)
+    for want in (0.25, 0.5):
+        p = planes.copy()
+        p[0] = radial_scale(p[0], 1 + want / (0.9 * rmax * 2))
+        got = ca.measure(p).shift_outer["R"]
+        assert abs(got - want) < 0.05, (want, got)
+
+
 def test_glow_reach_of_uniform_glow():
     planes, clipped = lamp_planes(chroma=(0.6, 0.3, 0.1), glow_blocks=12)
     assert glow.reach_blocks(planes, clipped)[0] >= 10

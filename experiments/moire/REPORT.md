@@ -438,9 +438,9 @@ a T1 miss; a second miss parks the idea. **None was promoted.**
 
 | Idea | Verdict | Deciding result |
 |---|---|---|
-| 3. Lens CA as free dithering | killed at gate | median CA 0.22 photosite at 0.9 r_max; needs ≥ 0.25 (9 of 30 frames pass) |
-| 5. Light-source-aware gains | killed at gate | lamp glow holds the lamp's chroma for 0 rings on all 2342 lamp cores; needs ≥ 10 photosites |
-| 4b. Feasible colours (object-colour solid) | killed at gate | 0 of 180k blocks outside the synthetic solid; needs ≥ 0.1% |
+| 3. Lens CA as free dithering | killed at gate (marginal) | median CA 0.239 photosite at 0.9 r_max; needs ≥ 0.25 (14 of 30 frames pass, max 0.55) |
+| 5. Light-source-aware gains | killed at gate | median lamp glow holds the lamp's chroma for 0 rings; needs ≥ 10 photosites (57 of 2342 lamps reach it) |
+| 4b. Feasible colours (object-colour solid) | killed at gate | 0 of 152,767 crop blocks outside the synthetic solid; needs ≥ 0.1% |
 | 7. Grid → grain | killed at gate | leftover grid 0.099 (pixel-local) and 0.045 (B); needs ≥ 0.20 |
 | 8. Monochrome noise | parked at T1 | 128² ramps at gain 400: noise-curve error 0.57 vs bilinear's 0.23; zone plate at gain 400 −8 dB |
 | 4a. Spectral tone | parked at T1 | saturated tone error 0.143 vs 0.211 (pass); neutral change 0.00101 vs limit 0.001 (miss) |
@@ -451,11 +451,17 @@ a T1 miss; a second miss parks the idea. **None was promoted.**
 
 **What decided each.**
 
-- **CA (3).** The GR IV's lateral CA is too small to use. Only 9 of 30
-  frames reach a quarter photosite of R/B shift at the frame edge.
+- **CA (3).** The GR IV's lateral CA is just too small to use: 14 of 30
+  frames reach a quarter photosite of R/B shift at the frame edge, and the
+  median is 0.239. The first run read 0.217. The final review found that
+  its parabolic peak fit read a planted 0.5 photosite as 0.22. The gate
+  now refines the shift by Lucas-Kanade and reads planted 0.25 and 0.5
+  photosite to within 0.05. This kill is marginal: a lens with slightly
+  more CA, or a threshold of 0.2, would pass it.
 - **Lights (5).** Lamp glow on real night frames doesn't keep the lamp's
-  colour: within 1–2 rings it mixes with the surround. A per-lamp gain has
-  no region to apply to.
+  colour: for the median lamp it mixes with the surround within 1–2 rings.
+  Only 57 of 2342 lamps (2%) hold it for the 5 blocks a per-lamp gain
+  would need.
 - **Feasible colours (4b).** No real block falls outside the synthetic
   object-colour solid, so nothing could be corrected. This is a weak kill:
   the synthetic solid covers 92% of the chroma triangle, and a narrower,
@@ -483,7 +489,17 @@ a T1 miss; a second miss parks the idea. **None was promoted.**
   - The miss:
     - Neutral patch interiors are exact.
     - The factor halos 1–2 blocks into neutral patches next to saturated
-      ones, by up to 4%, and that missed "neutrals unchanged" by 1e-5.
+      ones, by up to 4%, and that missed "neutrals unchanged" by 1e-5:
+      0.00101 against 0.001, on one seed.
+  - **This verdict is within measurement resolution. Read it as
+    unresolved, not as a failure.** Two judging rules changed after results
+    were seen:
+    - The neutral clause was first compared against the best of all
+      bases, and was then corrected to the idea's own base, as the spec
+      words it.
+    - After the T2 fail, false detail was restricted to scenes whose truth
+      is the Monochrome.
+    - Each is argued in the ledger, but both moved the bar mid-climb.
   - It is the closest of the five. An edge-aware factor (guided by the
     base output) is the obvious next try.
 - **Paint by numbers (11).**

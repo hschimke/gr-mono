@@ -45,7 +45,26 @@ def _shift(a, b, win):
     dx = ix + para(c[iy, ix - 1], c[iy, ix], c[iy, (ix + 1) % n])
     dy = dy - n if dy > n / 2 else dy
     dx = dx - n if dx > n / 2 else dx
-    return np.array([dy, dx]), float(c[iy, ix])
+    return _refine(a, b, win, np.array([dy, dx])), float(c[iy, ix])
+
+
+def _refine(a, b, win, s, iters=4):
+    """Lucas-Kanade refinement of the shift: the parabolic peak fit is
+    pulled toward whole pixels (0.5 photosite read as 0.22). Move b back by
+    the current estimate (Fourier shift), then solve b' - a = -grad(a) . d
+    by weighted least squares."""
+    from scipy.ndimage import fourier_shift
+    a0 = a - a.mean()
+    gy, gx = np.gradient(a0)
+    w = win.ravel()
+    A = -np.stack([gy.ravel(), gx.ravel()], 1) * w[:, None]
+    for _ in range(iters):
+        bs = np.real(np.fft.ifft2(fourier_shift(np.fft.fft2(b - b.mean()), -s)))
+        d, *_ = np.linalg.lstsq(A, (bs - a0).ravel() * w, rcond=None)
+        s = s + d
+        if np.abs(d).max() < 1e-4:
+            break
+    return s
 
 
 def measure(planes: np.ndarray, pattern=((0, 1), (1, 2))) -> CaFit:
