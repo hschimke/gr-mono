@@ -62,7 +62,7 @@ def gauss_blur(a: np.ndarray, sigma: float) -> np.ndarray:
     return out / norm
 
 
-def pixel_local(cfa: Cfa, sigma: float = LOCAL_GAIN_SIGMA) -> np.ndarray:
+def _pixel_local_parts(cfa: Cfa, sigma: float):
     vb = _blocks(cfa.v)
     sh = _shares(cfa).reshape(4)
     m = np.tensordot(sh, vb, 1)
@@ -82,6 +82,17 @@ def pixel_local(cfa: Cfa, sigma: float = LOCAL_GAIN_SIGMA) -> np.ndarray:
     yy, xx = np.mgrid[0:h, 0:w]
     p = (yy % 2) * 2 + xx % 2
     k = gains[p, np.minimum(yy // 2, gains.shape[1] - 1), np.minimum(xx // 2, gains.shape[2] - 1)]
+    return k, ok, m
+
+
+def pixel_local_gains(cfa: Cfa, sigma: float = LOCAL_GAIN_SIGMA) -> np.ndarray:
+    """(H, W) per-site gain k of the first pixel-local: out = k * v."""
+    return _pixel_local_parts(cfa, sigma)[0]
+
+
+def pixel_local(cfa: Cfa, sigma: float = LOCAL_GAIN_SIGMA) -> np.ndarray:
+    k, ok, m = _pixel_local_parts(cfa, sigma)
+    h, w = cfa.v.shape
     out = k * cfa.v
     return np.where(_unblock(ok, (h, w)), out, _unblock(m, (h, w)))
 

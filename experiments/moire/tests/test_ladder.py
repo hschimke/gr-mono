@@ -48,3 +48,16 @@ def test_tune_extends_past_an_edge(monkeypatch):
     best = ladder.tune(IDENT, [{"a": a} for a in (1, 2, 4, 8, 16, 32)])
     assert any(p.get("a", 0) > 32 for p in calls) and best["a"] > 32
     assert len(calls) <= 12
+
+
+def test_t1_home_only_runs(tmp_path, monkeypatch):
+    monkeypatch.setattr(ladder, "CSV", tmp_path / "l.csv")
+    r = ladder.t1(IDENT, home_only=True, quiet=True)
+    assert r["pass"] and "t1-home" in (tmp_path / "l.csv").read_text()
+
+
+def test_reference_follows_base_param(tmp_path, monkeypatch):
+    monkeypatch.setattr(ladder, "CSV", tmp_path / "l.csv")
+    edge = Idea("edge", lambda cfa, base="rust_pixel_edge": rust_modes([cfa])[0][base],
+                home=("colour_edges",), bar=lambda r: (True, ""))
+    assert ladder.t1(edge, {"base": "rust_pixel_edge"}, quiet=True)["pass"]

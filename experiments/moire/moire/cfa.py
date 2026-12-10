@@ -23,6 +23,9 @@ class Cfa:
     neutral: np.ndarray  # (3,) AsShotNeutral
     clipped: np.ndarray  # (H, W) bool
     weights: np.ndarray  # (3,)
+    # Known noise model (a, b): var = a + b*v in normalised units, as a DNG's
+    # NoiseProfile would give it. None when unknown (real crops): estimate it.
+    noise: tuple[float, float] | None = None
 
     def with_weights(self, w) -> "Cfa":
         return replace(self, weights=np.asarray(w, float))

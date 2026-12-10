@@ -64,7 +64,13 @@ def _mean(xs):
     return float(np.mean(xs)) if xs else float("nan")
 
 
-def _summarise(idea: Idea, per_case: dict) -> dict:
+def _ref(idea: Idea, params: dict) -> str:
+    """What the idea replaces: its base, unless a setting picks another."""
+    b = params.get("base", idea.base)
+    return b if b in BASELINES else idea.base
+
+
+def _summarise(idea: Idea, per_case: dict, ref_base: str) -> dict:
     """per_case[(scene, iso)] -> per-scene means, plus best-baseline numbers."""
     res: dict = dict(per_case)
     for scene in {s for s, _ in per_case}:
@@ -76,7 +82,7 @@ def _summarise(idea: Idea, per_case: dict) -> dict:
         agg["best_base"] = agg["psnr_of"][agg["best_base_name"]]
         agg["fd_B"] = agg["fd_of"]["B_diffusion"]
         # No more invented detail than what the idea replaces: its own base.
-        ref = agg["fd_of"][idea.base]
+        ref = agg["fd_of"][ref_base]
         agg["fd_ref"] = ref
         agg["admissible"] = agg["fd"] <= max(1.1 * ref, ref + 0.01)
         agg["fd_ratio"] = agg["fd"] / max(1.1 * ref, ref + 0.01)
@@ -90,14 +96,14 @@ def _summarise(idea: Idea, per_case: dict) -> dict:
     return res
 
 
-def _judge(idea: Idea, res: dict, scenes) -> tuple[bool, str, float, float]:
+def _judge(idea: Idea, res: dict, scenes, ref_base: str) -> tuple[bool, str, float, float]:
     reasons = []
     ok_bar, why = idea.bar(res)
     if not ok_bar:
         reasons.append(f"bar: {why}")
     # Do no harm: a sentinel may not fall more than 0.1 dB below what the idea
     # replaces, its own base.
-    worst_sent = min(res[s]["psnr"] - res[s]["psnr_of"][idea.base] for s in SENTINELS if s in res)
+    worst_sent = min(res[s]["psnr"] - res[s]["psnr_of"][ref_base] for s in SENTINELS if s in res)
     if worst_sent < SENTINEL_DB:
         reasons.append(f"sentinel {worst_sent:+.2f} dB")
     worst_fd = max(res[s]["fd_ratio"] for s in scenes)
@@ -132,7 +138,7 @@ def _evaluate(idea: Idea, params: dict, scenes, seeds, isos, n) -> dict:
     warm(scenes, seeds, isos, n)
     merged = {(s, iso): _avg_rows([score_case(idea, params, s, sd, iso, n) for sd in seeds], idea)
               for s in scenes for iso in isos}
-    return _summarise(idea, merged)
+    return _summarise(idea, merged, _ref(idea, params))
 
 
 def _avg_rows(rows, idea):
@@ -144,9 +150,10 @@ def _avg_rows(rows, idea):
 
 
 def _tier(tier: str, idea: Idea, params: dict, work) -> dict:
-    res, secs, timed_out = budget.run(work, BUDGET[tier])
+    limit = BUDGET[tier.split("-")[0]]
+    res, secs, timed_out = budget.run(work, limit)
     if timed_out:
-        _row(idea.name, tier, params, False, f"timeout after {BUDGET[tier]} s", float("nan"), float("nan"), secs)
+        _row(idea.name, tier, params, False, f"timeout after {limit} s", float("nan"), float("nan"), secs)
         return {"pass": False, "reason": "timeout", "seconds": secs, "score": float("-inf")}
     res["seconds"] = secs
     _row(idea.name, tier, params, res["pass"], res["reason"], res.get("worst_sentinel", float("nan")),
@@ -171,7 +178,8 @@ def t1(idea: Idea, params: dict = {}, home_only: bool = False, quiet: bool = Fal
 
     def work():
         res = _evaluate(idea, params, scenes, **T1)
-        ok, reason, ws, wf = _judge(idea, res, scenes) if not home_only else (*idea.bar(res), 0.0, 0.0)
+        ok, reason, ws, wf = (_judge(idea, res, scenes, _ref(idea, params)) if not home_only
+                              else (*idea.bar(res), 0.0, 0.0))
         score = _mean([res[s]["psnr"] - res[s]["best_base"] for s in idea.home if res[s]["admissible"]])
         if not quiet:
             _table(res, scenes, idea)
@@ -204,7 +212,7 @@ def t2(idea: Idea, params: dict = {}) -> dict:
 
     def work():
         res = _evaluate(idea, params, scenes, **T2)
-        ok, reason, ws, wf = _judge(idea, res, scenes)
+        ok, reason, ws, wf = _judge(idea, res, scenes, _ref(idea, params))
         _table(res, scenes, idea)
         real = real_panel(idea, params) if idea.real else {}
         if real:

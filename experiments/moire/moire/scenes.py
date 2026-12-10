@@ -285,5 +285,6 @@ def mosaic(rgb, pattern, neutral, weights, iso_gain, seed) -> tuple[Cfa, np.ndar
         v = (rng.poisson(np.maximum(v, 0) * g) + rng.normal(0, 3, v.shape)) / g
     clipped = v >= 1.0
     v = np.minimum(v, 1.0)
-    cfa = Cfa(v, pattern, np.asarray(neutral, float), clipped, weights)
+    noise = (0.0, 0.0) if iso_gain is None else ((3.0 / float(iso_gain)) ** 2, 1.0 / float(iso_gain))
+    cfa = Cfa(v, pattern, np.asarray(neutral, float), clipped, weights, noise)
     return cfa, truth_of(rgb, np.asarray(neutral, float), weights)
