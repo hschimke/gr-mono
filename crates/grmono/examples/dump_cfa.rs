@@ -4,7 +4,9 @@
 //!
 //! Writes `<stem>_v.npy` (f32 normalised photosites), `<stem>_clip.npy` (u8,
 //! raw at or above white), `<stem>_pl.npy` (f32, Rust pixel-local before its
-//! output is cropped) and `<stem>.json` (pattern, neutral, black, white, crop).
+//! output is cropped), `<stem>_pe.npy` (f32, Rust pixel-edge run on the crop
+//! alone, since its conductance scale is a whole-image median) and
+//! `<stem>.json` (pattern, neutral, black, white, crop).
 //! The crop origin is snapped down to even rows and columns.
 
 use grmono::{mono, CfaImage, Weights};
@@ -26,7 +28,11 @@ fn main() {
         h = h.min(cfa.height - y);
         w = w.min(cfa.width - x);
     }
-    let stem = Path::new(&args[0]).file_stem().unwrap().to_string_lossy().into_owned();
+    let stem = Path::new(&args[0])
+        .file_stem()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
     let out = Path::new(&args[1]);
     std::fs::create_dir_all(out).expect("out dir");
 
@@ -40,16 +46,46 @@ fn main() {
         v
     };
     let v = crop(&|r, c| cfa.normalised(r, c));
-    let clip: Vec<u8> = crop(&|r, c| (cfa.samples[r * cfa.width + c] as f32 >= cfa.white) as u8 as f32)
-        .into_iter()
-        .map(|f| f as u8)
-        .collect();
+    let clip: Vec<u8> =
+        crop(&|r, c| (cfa.samples[r * cfa.width + c] as f32 >= cfa.white) as u8 as f32)
+            .into_iter()
+            .map(|f| f as u8)
+            .collect();
     let pl_full = mono::pixel_local(&cfa, Weights::default());
     let pl = crop(&|r, c| pl_full.at(r, c));
+    let sub = CfaImage {
+        width: w,
+        height: h,
+        samples: crop(&|r, c| cfa.samples[r * cfa.width + c] as f32)
+            .into_iter()
+            .map(|f| f as u16)
+            .collect(),
+        ..cfa.clone()
+    };
+    let pe = mono::pixel_edge(&sub, Weights::default()).data;
 
-    write_npy(&out.join(format!("{stem}_v.npy")), "<f4", h, w, &f32_bytes(&v));
+    write_npy(
+        &out.join(format!("{stem}_v.npy")),
+        "<f4",
+        h,
+        w,
+        &f32_bytes(&v),
+    );
     write_npy(&out.join(format!("{stem}_clip.npy")), "|u1", h, w, &clip);
-    write_npy(&out.join(format!("{stem}_pl.npy")), "<f4", h, w, &f32_bytes(&pl));
+    write_npy(
+        &out.join(format!("{stem}_pl.npy")),
+        "<f4",
+        h,
+        w,
+        &f32_bytes(&pl),
+    );
+    write_npy(
+        &out.join(format!("{stem}_pe.npy")),
+        "<f4",
+        h,
+        w,
+        &f32_bytes(&pe),
+    );
     std::fs::write(out.join(format!("{stem}.json")), meta(&cfa, [y, x, h, w])).expect("json");
     println!("{stem}: {w}×{h} at ({y},{x}), pattern {:?}", cfa.pattern);
 }

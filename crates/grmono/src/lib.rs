@@ -14,6 +14,7 @@
 
 pub mod cfa;
 mod decode;
+pub mod edge;
 mod encode;
 pub mod mono;
 pub mod opcodes;

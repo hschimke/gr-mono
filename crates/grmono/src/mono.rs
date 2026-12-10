@@ -251,6 +251,65 @@ pub fn pixel_local(cfa: &CfaImage, weights: Weights) -> MonoImage {
     }
 }
 
+/// Pixel with edge-aware colour: one grey pixel per photosite, with no
+/// filter grid, whose colour follows hue edges closely.
+///
+/// Experimental. The colour at each site is estimated from its neighbours by
+/// edge-aware diffusion of colour ratios (see [`crate::edge`] for the
+/// maths), and each site's own value is divided by it, as pixel-local divides
+/// by its smooth gains. Unlike pixel-local the colour field is sharp at hue
+/// edges, so coloured detail and colour boundaries don't leave a grid. Where a
+/// site's channel is weak for the local colour (a blue site under a red
+/// light) its own value can't be trusted, and its value is built from the
+/// neighbourhood instead: the one place any mode lets neighbours set a value.
+/// Blocks with a clipped photosite take merge 4's value, as in pixel-local.
+pub fn pixel_edge(cfa: &CfaImage, weights: Weights) -> MonoImage {
+    let (bw, bh) = (cfa.width / 2, cfa.height / 2);
+    let share = merge4_shares(cfa, weights);
+    let mut m = vec![0f32; bw * bh];
+    let mut clipped = vec![false; bw * bh];
+    for y in 0..bh {
+        for x in 0..bw {
+            let i = y * bw + x;
+            for (r, shares) in share.iter().enumerate() {
+                for (c, &sh) in shares.iter().enumerate() {
+                    let (row, col) = (2 * y + r, 2 * x + c);
+                    clipped[i] |= cfa.samples[row * cfa.width + col] as f32 >= cfa.white;
+                    m[i] += sh * cfa.normalised(row, col);
+                }
+            }
+        }
+    }
+    // Sites past the last whole block (odd sizes) join the block before.
+    let block = |r: usize, c: usize| (r / 2).min(bh - 1) * bw + (c / 2).min(bw - 1);
+    let width = cfa.width;
+    let ok: Vec<f32> = (0..width * cfa.height)
+        .map(|i| {
+            if clipped[block(i / width, i % width)] {
+                0.0
+            } else {
+                1.0
+            }
+        })
+        .collect();
+    let mono = crate::edge::edge_mono(cfa, weights, &ok);
+    let data = (0..width * cfa.height)
+        .map(|i| {
+            let b = block(i / width, i % width);
+            if clipped[b] {
+                m[b].min(1.0)
+            } else {
+                mono[i].min(1.0)
+            }
+        })
+        .collect();
+    MonoImage {
+        width,
+        height: cfa.height,
+        data,
+    }
+}
+
 /// Separable Gaussian blur of a `w`×`h` plane. Near the edges the kernel is
 /// renormalised over the part inside the image, so edges aren't darkened.
 fn blur(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
@@ -654,5 +713,117 @@ mod tests {
         let m = merge4(&cfa, Weights::NONE).at(0, 0);
         assert!(m < 1.0, "the light is not white in merge 4 either: {m}");
         assert_flat(&pixel_local(&cfa, Weights::NONE), m, 1e-4);
+    }
+
+    #[test]
+    fn pixel_edge_keeps_flat_grey_flat() {
+        for pattern in [
+            RGGB,
+            [[Green, Red], [Blue, Green]],
+            [[Blue, Green], [Green, Red]],
+            [[Green, Blue], [Red, Green]],
+        ] {
+            let cfa = mosaic(24, 20, pattern, BLACK, DAYLIGHT, |_, _, _| 0.18);
+            assert_flat(&pixel_edge(&cfa, Weights::NONE), 0.18, 5e-4);
+        }
+    }
+
+    #[test]
+    fn pixel_edge_removes_the_grid_on_a_saturated_colour() {
+        let orange = |_: usize, _: usize, c: Color| match c {
+            Red => 0.6,
+            Green => 0.2,
+            Blue => 0.05,
+        };
+        let cfa = mosaic(24, 24, RGGB, BLACK, DAYLIGHT, orange);
+        let m = merge4(&cfa, Weights::NONE).at(0, 0);
+        assert_flat(&pixel_edge(&cfa, Weights::NONE), m, 1e-3);
+    }
+
+    #[test]
+    fn pixel_edge_follows_a_colour_step_closer_than_pixel_local() {
+        // Orange on the left, blue on the right, a sharp step at column 32.
+        let cfa = mosaic(64, 24, RGGB, BLACK, DAYLIGHT, |_, c, color| {
+            let left = c < 32;
+            match color {
+                Red => {
+                    if left {
+                        0.6
+                    } else {
+                        0.05
+                    }
+                }
+                Green => 0.2,
+                Blue => {
+                    if left {
+                        0.05
+                    } else {
+                        0.6
+                    }
+                }
+            }
+        });
+        let m = merge4(&cfa, Weights::NONE);
+        let (l, r) = (m.at(0, 0), m.at(0, m.width - 1));
+        let worst = |img: &MonoImage| {
+            let mut e = 0f32;
+            for row in 4..20 {
+                for c in (26..30).chain(34..38) {
+                    let want = if c < 32 { l } else { r };
+                    e = e.max((img.at(row, c) - want).abs());
+                }
+            }
+            e
+        };
+        let (edge, local) = (
+            worst(&pixel_edge(&cfa, Weights::NONE)),
+            worst(&pixel_local(&cfa, Weights::NONE)),
+        );
+        assert!(
+            edge < local / 2.0,
+            "pixel-edge {edge} vs pixel-local {local}"
+        );
+    }
+
+    #[test]
+    fn pixel_edge_blown_neutral_highlights_are_uniform_white() {
+        let cfa = mosaic(12, 12, RGGB, BLACK, DAYLIGHT, |_, _, _| 4.0);
+        assert_flat(&pixel_edge(&cfa, Weights::NONE), 1.0, 0.0);
+    }
+
+    #[test]
+    fn pixel_edge_partly_blown_colour_takes_merge4() {
+        let cfa = mosaic(16, 16, RGGB, BLACK, DAYLIGHT, |_, _, c| match c {
+            Red => 3.0,
+            Green => 0.3,
+            Blue => 0.2,
+        });
+        let m = merge4(&cfa, Weights::NONE).at(0, 0);
+        assert_flat(&pixel_edge(&cfa, Weights::NONE), m, 1e-6);
+    }
+
+    #[test]
+    fn pixel_edge_red_filter_keeps_greys_flat() {
+        let grey = mosaic(16, 16, RGGB, BLACK, DAYLIGHT, |_, _, _| 0.18);
+        assert_flat(&pixel_edge(&grey, Weights::RED), 0.18, 5e-4);
+    }
+
+    #[test]
+    fn pixel_edge_is_full_size_even_when_odd() {
+        let cfa = mosaic(9, 7, RGGB, BLACK, DAYLIGHT, |_, _, _| 0.3);
+        let out = pixel_edge(&cfa, Weights::NONE);
+        assert_eq!((out.width, out.height), (9, 7));
+        assert_flat(&out, 0.3, 5e-4);
+    }
+
+    #[test]
+    fn pixel_edge_below_black_noise_is_finite() {
+        let mut cfa = mosaic(16, 16, RGGB, BLACK, DAYLIGHT, |_, _, _| 0.0);
+        cfa.samples
+            .iter_mut()
+            .enumerate()
+            .for_each(|(i, s)| *s -= (i * 7 % 23) as u16);
+        let out = pixel_edge(&cfa, Weights::NONE);
+        assert!(out.data.iter().all(|v| v.is_finite()));
     }
 }
