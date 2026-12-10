@@ -152,7 +152,11 @@ fn f16_bits(f: f32) -> u16 {
         let m = (mant | 0x80_0000) >> (1 - exp);
         let half = m >> 13;
         let rem = m & 0x1fff;
-        let r = if rem > 0x1000 || (rem == 0x1000 && half & 1 == 1) { half + 1 } else { half };
+        let r = if rem > 0x1000 || (rem == 0x1000 && half & 1 == 1) {
+            half + 1
+        } else {
+            half
+        };
         return sign | r as u16;
     }
     if exp >= 31 {
@@ -160,7 +164,11 @@ fn f16_bits(f: f32) -> u16 {
     }
     let half = ((exp as u32) << 10) | (mant >> 13);
     let rem = mant & 0x1fff;
-    let r = if rem > 0x1000 || (rem == 0x1000 && half & 1 == 1) { half + 1 } else { half };
+    let r = if rem > 0x1000 || (rem == 0x1000 && half & 1 == 1) {
+        half + 1
+    } else {
+        half
+    };
     sign | r as u16
 }
 
@@ -173,8 +181,7 @@ fn write_npy(path: &Path, descr: &str, h: usize, w: usize, data: &[u8]) {
 }
 
 fn write_npy_shape(path: &Path, descr: &str, shape: &str, data: &[u8]) {
-    let mut header =
-        format!("{{'descr': '{descr}', 'fortran_order': False, 'shape': {shape}, }}");
+    let mut header = format!("{{'descr': '{descr}', 'fortran_order': False, 'shape': {shape}, }}");
     // Magic (6) + version (2) + length (2) + header + newline, to a multiple of 64.
     let total = (10 + header.len() + 1).div_ceil(64) * 64;
     header.push_str(&" ".repeat(total - 10 - header.len() - 1));

@@ -10,9 +10,7 @@
 //! full-resolution highlight reconstruction instead of a blocky 2×2 merge-4
 //! staircase.
 
-use crate::edge::{
-    carriers_to_mono, correlate, edge_products, from_products, ratios, BINOMIAL3,
-};
+use crate::edge::{carriers_to_mono, correlate, edge_products, from_products, ratios, BINOMIAL3};
 use crate::{CfaImage, Color, Weights};
 
 const DIFFUSE_STEPS: usize = 32;

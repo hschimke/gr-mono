@@ -462,7 +462,13 @@ fn bayer_clip_context(cfa: &CfaImage, weights: Weights) -> (Vec<f32>, Vec<bool>,
     let width = cfa.width;
     let block = |r: usize, c: usize| (r / 2).min(bh - 1) * bw + (c / 2).min(bw - 1);
     let ok: Vec<f32> = (0..width * cfa.height)
-        .map(|i| if clipped[block(i / width, i % width)] { 0.0 } else { 1.0 })
+        .map(|i| {
+            if clipped[block(i / width, i % width)] {
+                0.0
+            } else {
+                1.0
+            }
+        })
         .collect();
     (m, clipped, ok)
 }
@@ -1166,7 +1172,8 @@ mod tests {
             .enumerate()
             .for_each(|(i, s)| *s -= (i * 7 % 23) as u16);
 
-        let fns: [(&str, fn(&CfaImage, Weights) -> MonoImage); 3] = [
+        type MonoFn = fn(&CfaImage, Weights) -> MonoImage;
+        let fns: [(&str, MonoFn); 3] = [
             ("pixel_mdl", pixel_mdl),
             ("pixel_photon", pixel_photon),
             ("pixel_hdr", pixel_hdr),

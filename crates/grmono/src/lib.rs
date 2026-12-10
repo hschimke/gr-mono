@@ -313,7 +313,11 @@ pub fn convert(input: &[u8], opts: &Options) -> Result<Converted, Error> {
     } = decode::decode(input)?;
     if cfa.is_xtrans() {
         match opts.mode {
-            Mode::Merge4 | Mode::PixelEdge | Mode::PixelMdl | Mode::PixelPhoton | Mode::PixelHdr => {
+            Mode::Merge4
+            | Mode::PixelEdge
+            | Mode::PixelMdl
+            | Mode::PixelPhoton
+            | Mode::PixelHdr => {
                 return Err(Error::InvalidOptions(format!(
                     "{} needs a 2×2 Bayer file and this one is X-Trans; \
                      use --mode pixel-local (or --preset best)",

@@ -49,7 +49,11 @@ fn run(dir: &Path, stem: &str) {
         .map(|i| {
             let f = f32::from_le_bytes(v[i * 4..i * 4 + 4].try_into().unwrap());
             let q = ((f * (WHITE - BLACK)).round() + BLACK).clamp(0.0, 65535.0);
-            if clip[i] != 0 { q.max(WHITE) as u16 } else { q.min(WHITE - 1.0) as u16 }
+            if clip[i] != 0 {
+                q.max(WHITE) as u16
+            } else {
+                q.min(WHITE - 1.0) as u16
+            }
         })
         .collect();
     let cfa = CfaImage {
@@ -98,7 +102,10 @@ fn read_npy(path: &Path, descr: &str) -> (usize, usize, Vec<u8>) {
         (u32::from_le_bytes([b[8], b[9], b[10], b[11]]) as usize, 12)
     };
     let header = std::str::from_utf8(&b[start..start + hl]).unwrap();
-    assert!(header.contains(descr), "{path:?}: want {descr}, header {header}");
+    assert!(
+        header.contains(descr),
+        "{path:?}: want {descr}, header {header}"
+    );
     assert!(header.contains("'fortran_order': False"));
     let s = &header[header.find("'shape': (").unwrap() + 10..];
     let dims: Vec<usize> = s[..s.find(')').unwrap()]

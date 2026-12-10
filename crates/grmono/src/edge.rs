@@ -421,7 +421,11 @@ pub(crate) fn edge_mono(cfa: &CfaImage, weights: Weights, ok: &[f32]) -> Vec<f32
 
 /// Runs `f(row_index, row)` over every row of a plane, on threads when the
 /// `parallel` feature is on.
-pub(crate) fn for_rows(data: &mut [f32], width: usize, f: impl Fn(usize, &mut [f32]) + Sync + Send) {
+pub(crate) fn for_rows(
+    data: &mut [f32],
+    width: usize,
+    f: impl Fn(usize, &mut [f32]) + Sync + Send,
+) {
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;
