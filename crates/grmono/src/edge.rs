@@ -31,7 +31,7 @@ pub const KAPPA_MULT: f32 = 0.25;
 /// Diffusion time step (stable below 0.25 on a 4-neighbour grid).
 const DT: f32 = 0.2;
 /// Colour factor below which a site's own value is distrusted.
-const RATIO_TRUST: f32 = 0.2;
+pub(crate) const RATIO_TRUST: f32 = 0.2;
 /// Low-passed luminance below which an area is treated as dark (no hue).
 const DARK: f32 = 1e-4;
 /// Gaussian sigma for the calmness of each C2 copy, in photosites.
@@ -48,12 +48,12 @@ const BINOMIAL9: [f32; 9] = [
     8.0 / 256.0,
     1.0 / 256.0,
 ];
-const BINOMIAL3: [f32; 3] = [0.25, 0.5, 0.25];
+pub(crate) const BINOMIAL3: [f32; 3] = [0.25, 0.5, 0.25];
 
 /// Mirror an index into `0..n`, reflecting about the end sites (repeatedly,
 /// for kernels longer than the image).
 #[inline]
-fn mirror(i: isize, n: usize) -> usize {
+pub(crate) fn mirror(i: isize, n: usize) -> usize {
     if n == 1 {
         return 0;
     }
@@ -66,7 +66,7 @@ fn mirror(i: isize, n: usize) -> usize {
 }
 
 /// Separable correlation with a symmetric odd kernel, mirror borders.
-fn correlate(src: &[f32], w: usize, h: usize, k: &[f32]) -> Vec<f32> {
+pub(crate) fn correlate(src: &[f32], w: usize, h: usize, k: &[f32]) -> Vec<f32> {
     let r = (k.len() / 2) as isize;
     let mut rows = vec![0f32; src.len()];
     for_rows(&mut rows, w, |y, out| {
@@ -167,23 +167,23 @@ fn blend_axes(ch: &[f32], cv: &[f32], w: usize, h: usize) -> Vec<f32> {
 }
 
 /// The low-passed products: luminance and the three demodulated carriers.
-struct Products {
-    base: Vec<f32>,
-    p1: Vec<f32>,
-    ph: Vec<f32>,
-    pv: Vec<f32>,
+pub(crate) struct Products {
+    pub(crate) base: Vec<f32>,
+    pub(crate) p1: Vec<f32>,
+    pub(crate) ph: Vec<f32>,
+    pub(crate) pv: Vec<f32>,
 }
 
 /// Per-site Bayer signs: `s1`, `s2` and the two axis carriers `h`, `vv`
 /// (with `s2 = (h + vv) / 2`).
-struct Signs {
+pub(crate) struct Signs {
     pattern: CfaPattern,
     red: (usize, usize),
 }
 
 impl Signs {
     /// `pattern` must be 2×2 Bayer.
-    fn new(pattern: &CfaPattern) -> Signs {
+    pub(crate) fn new(pattern: &CfaPattern) -> Signs {
         let pattern = pattern.clone();
         let red = (0..4)
             .map(|p| (p / 2, p % 2))
@@ -192,7 +192,7 @@ impl Signs {
         Signs { pattern, red }
     }
     #[inline]
-    fn s1(&self, y: usize, x: usize) -> f32 {
+    pub(crate) fn s1(&self, y: usize, x: usize) -> f32 {
         if self.pattern.at(y, x) == Color::Green {
             -1.0
         } else {
@@ -200,7 +200,7 @@ impl Signs {
         }
     }
     #[inline]
-    fn s2(&self, y: usize, x: usize) -> f32 {
+    pub(crate) fn s2(&self, y: usize, x: usize) -> f32 {
         match self.pattern.at(y, x) {
             Color::Red => 1.0,
             Color::Blue => -1.0,
@@ -239,7 +239,7 @@ fn products(u: &[f32], ok: &[f32], w: usize, h: usize, sg: &Signs, k: &[f32]) ->
 }
 
 /// Hue ratios `c1`, `c2` from low-passed products; zero where it's dark.
-fn ratios(p: &Products, w: usize, h: usize) -> (Vec<f32>, Vec<f32>, Vec<bool>) {
+pub(crate) fn ratios(p: &Products, w: usize, h: usize) -> (Vec<f32>, Vec<f32>, Vec<bool>) {
     let dark: Vec<bool> = p.base.iter().map(|&b| b < DARK).collect();
     let den: Vec<f32> = p
         .base
@@ -262,7 +262,7 @@ fn ratios(p: &Products, w: usize, h: usize) -> (Vec<f32>, Vec<f32>, Vec<bool>) {
 
 /// `(C1, C2, L)`: luminance from the ratios, trusted by the size of each
 /// site's colour factor; an additive estimate fills in weak sites.
-fn from_products(
+pub(crate) fn from_products(
     u: &[f32],
     p: &Products,
     w: usize,
@@ -304,7 +304,7 @@ fn conductance(c1: &[f32], c2: &[f32], w: usize, h: usize) -> Vec<f32> {
 }
 
 /// numpy's median: the mean of the two middle values for an even count.
-fn median(a: &[f32]) -> f32 {
+pub(crate) fn median(a: &[f32]) -> f32 {
     let mut v = a.to_vec();
     let n = v.len();
     if n == 0 {
@@ -343,9 +343,10 @@ fn diffuse(f: &mut [f32], g: &[f32], w: usize, h: usize) {
     }
 }
 
-/// Every photosite's grey value in merge 4 units, before the clip rule and
-/// the clamp at white.
-pub(crate) fn edge_mono(cfa: &CfaImage, weights: Weights, ok: &[f32]) -> Vec<f32> {
+/// White-balanced photosites `u`, diffused carrier products `p`, and Bayer
+/// signs `sg`: the shared front end of `pixel_edge` and its experimental
+/// extensions (`pixel_mdl`, `pixel_photon`, `pixel_hdr`).
+pub(crate) fn edge_products(cfa: &CfaImage, ok: &[f32]) -> (Vec<f32>, Products, Signs) {
     let (w, h) = (cfa.width, cfa.height);
     let sg = Signs::new(&cfa.pattern);
     let max = cfa.neutral.iter().copied().fold(f32::MIN, f32::max);
@@ -374,10 +375,22 @@ pub(crate) fn edge_mono(cfa: &CfaImage, weights: Weights, ok: &[f32]) -> Vec<f32
     for f in [&mut p.base, &mut p.p1, &mut p.ph, &mut p.pv] {
         diffuse(f, &g, w, h);
     }
-    drop(g);
-    let (big_c1, big_c2, _) = from_products(&u, &p, w, h, &sg);
+    (u, p, sg)
+}
 
-    // Carriers to mono, as merge 4 weighs colours.
+/// Convert white-balanced carriers `(C1, C2)` and white-balanced photosites
+/// `u` to merge-4 mono units.
+pub(crate) fn carriers_to_mono(
+    cfa: &CfaImage,
+    weights: Weights,
+    u: &[f32],
+    big_c1: &[f32],
+    big_c2: &[f32],
+    sg: &Signs,
+) -> Vec<f32> {
+    let w = cfa.width;
+    let max = cfa.neutral.iter().copied().fold(f32::MIN, f32::max);
+    let gain = |c: Color| max / cfa.neutral[c.index()];
     let n = cfa.neutral_unit();
     let sum = weights.r + weights.g + weights.b;
     let m_white = (weights.r * n[0] + weights.g * n[1] + weights.b * n[2]) / sum;
@@ -387,7 +400,7 @@ pub(crate) fn edge_mono(cfa: &CfaImage, weights: Weights, ok: &[f32]) -> Vec<f32
         weights.g / gain(Color::Green),
         weights.b / gain(Color::Blue),
     );
-    (0..w * h)
+    (0..u.len())
         .map(|i| {
             let (y, x) = (i / w, i % w);
             let (a, b) = (big_c1[i], big_c2[i]);
@@ -397,9 +410,18 @@ pub(crate) fn edge_mono(cfa: &CfaImage, weights: Weights, ok: &[f32]) -> Vec<f32
         .collect()
 }
 
+/// Every photosite's grey value in merge 4 units, before the clip rule and
+/// the clamp at white.
+pub(crate) fn edge_mono(cfa: &CfaImage, weights: Weights, ok: &[f32]) -> Vec<f32> {
+    let (w, h) = (cfa.width, cfa.height);
+    let (u, p, sg) = edge_products(cfa, ok);
+    let (big_c1, big_c2, _) = from_products(&u, &p, w, h, &sg);
+    carriers_to_mono(cfa, weights, &u, &big_c1, &big_c2, &sg)
+}
+
 /// Runs `f(row_index, row)` over every row of a plane, on threads when the
 /// `parallel` feature is on.
-fn for_rows(data: &mut [f32], width: usize, f: impl Fn(usize, &mut [f32]) + Sync + Send) {
+pub(crate) fn for_rows(data: &mut [f32], width: usize, f: impl Fn(usize, &mut [f32]) + Sync + Send) {
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;

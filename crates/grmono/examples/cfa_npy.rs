@@ -63,6 +63,9 @@ fn run(dir: &Path, stem: &str) {
     };
     let pl = mono::pixel_local(&cfa, Weights::default());
     let pe = mono::pixel_edge(&cfa, Weights::default());
+    let pmdl = mono::pixel_mdl(&cfa, Weights::default());
+    let pph = mono::pixel_photon(&cfa, Weights::default());
+    let phdr = mono::pixel_hdr(&cfa, Weights::default());
     let full = |m: &mono::MonoImage| -> Vec<u8> {
         (0..h)
             .flat_map(|r| (0..w).map(move |c| (r, c)))
@@ -71,6 +74,9 @@ fn run(dir: &Path, stem: &str) {
     };
     write_npy(&dir.join(format!("{stem}_rpl.npy")), h, w, &full(&pl));
     write_npy(&dir.join(format!("{stem}_rpe.npy")), h, w, &full(&pe));
+    write_npy(&dir.join(format!("{stem}_rmdl.npy")), h, w, &full(&pmdl));
+    write_npy(&dir.join(format!("{stem}_rph.npy")), h, w, &full(&pph));
+    write_npy(&dir.join(format!("{stem}_rhdr.npy")), h, w, &full(&phdr));
 }
 
 /// The first `n` numbers after `key` in a flat JSON text.

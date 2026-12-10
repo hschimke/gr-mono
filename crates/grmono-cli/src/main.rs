@@ -45,7 +45,12 @@ struct Cli {
     /// saturated colours); pixel-local = one pixel per photosite with
     /// local gains (full size, no grid; neighbours set each site's gain);
     /// pixel-edge = experimental, like pixel-local but its colour follows
-    /// hue edges, and weak sites take a value from their neighbours.
+    /// hue edges, and weak sites take a value from their neighbours;
+    /// pixel-mdl = experimental, refines pixel-edge with 2D linear-predictive
+    /// MDL compressibility; pixel-photon = experimental, refines pixel-edge
+    /// with Gamma–Poisson photon-thinning in estimated electron counts;
+    /// pixel-hdr = experimental, pixel-edge with partially clipped highlight
+    /// recovery from unclipped companion channels.
     /// [default: merge4, or the preset's]
     #[arg(long, value_enum)]
     mode: Option<ModeArg>,
@@ -102,6 +107,9 @@ enum ModeArg {
     Pixel,
     PixelLocal,
     PixelEdge,
+    PixelMdl,
+    PixelPhoton,
+    PixelHdr,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -146,6 +154,9 @@ impl Plan {
             ModeArg::Pixel => Mode::Pixel,
             ModeArg::PixelLocal => Mode::PixelLocal,
             ModeArg::PixelEdge => Mode::PixelEdge,
+            ModeArg::PixelMdl => Mode::PixelMdl,
+            ModeArg::PixelPhoton => Mode::PixelPhoton,
+            ModeArg::PixelHdr => Mode::PixelHdr,
         };
         let filter = match cli.filter.unwrap_or(preset_filter) {
             FilterArg::None => Filter::None,
@@ -450,6 +461,18 @@ mod tests {
         assert_eq!(
             name(&["--mode", "pixel-edge"]),
             Path::new("/photos/R0001234_mono-pixel-edge.dng")
+        );
+        assert_eq!(
+            name(&["--mode", "pixel-mdl"]),
+            Path::new("/photos/R0001234_mono-pixel-mdl.dng")
+        );
+        assert_eq!(
+            name(&["--mode", "pixel-photon"]),
+            Path::new("/photos/R0001234_mono-pixel-photon.dng")
+        );
+        assert_eq!(
+            name(&["--mode", "pixel-hdr"]),
+            Path::new("/photos/R0001234_mono-pixel-hdr.dng")
         );
         assert_eq!(
             name(&["--filter", "red"]),

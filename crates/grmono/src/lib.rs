@@ -21,8 +21,11 @@ pub mod cfa;
 mod decode;
 pub mod edge;
 mod encode;
+pub mod hdr;
+pub mod mdl;
 pub mod mono;
 pub mod opcodes;
+pub mod photon;
 #[cfg(feature = "synth")]
 pub mod synth;
 #[doc(hidden)]
@@ -54,6 +57,21 @@ pub enum Mode {
     /// site's own channel is too weak to trust, its value is built from the
     /// neighbourhood. See [`mono::pixel_edge`].
     PixelEdge,
+    /// Experimental. Builds on [`Mode::PixelEdge`] by refining colour carriers
+    /// with a tile-wise 2D linear-predictive MDL objective and ratio Huber TV,
+    /// cutting residual grid on fine weaves and bright lights. See
+    /// [`mono::pixel_mdl`].
+    PixelMdl,
+    /// Experimental. Builds on [`Mode::PixelEdge`] with Gamma–Poisson quantum
+    /// photon-thinning inversion in estimated electron counts, reducing
+    /// weak-channel and shadow noise without changing clean frames. See
+    /// [`mono::pixel_photon`].
+    PixelPhoton,
+    /// Experimental. Identical to [`Mode::PixelEdge`] on unclipped blocks,
+    /// while recovering partially clipped highlights from unclipped companion
+    /// channels instead of falling back to a blocky 2×2 merge 4 staircase. See
+    /// [`mono::pixel_hdr`].
+    PixelHdr,
 }
 
 impl Mode {
@@ -64,6 +82,9 @@ impl Mode {
             Mode::Pixel => "pixel",
             Mode::PixelLocal => "pixel-local",
             Mode::PixelEdge => "pixel-edge",
+            Mode::PixelMdl => "pixel-mdl",
+            Mode::PixelPhoton => "pixel-photon",
+            Mode::PixelHdr => "pixel-hdr",
         }
     }
 }
@@ -292,19 +313,12 @@ pub fn convert(input: &[u8], opts: &Options) -> Result<Converted, Error> {
     } = decode::decode(input)?;
     if cfa.is_xtrans() {
         match opts.mode {
-            Mode::Merge4 => {
-                return Err(Error::InvalidOptions(
-                    "merge4 needs a 2×2 Bayer file and this one is X-Trans; \
-                     use --mode pixel-local (or --preset best)"
-                        .into(),
-                ))
-            }
-            Mode::PixelEdge => {
-                return Err(Error::InvalidOptions(
-                    "pixel-edge needs a 2×2 Bayer file and this one is X-Trans; \
-                     use --mode pixel-local (or --preset best)"
-                        .into(),
-                ))
+            Mode::Merge4 | Mode::PixelEdge | Mode::PixelMdl | Mode::PixelPhoton | Mode::PixelHdr => {
+                return Err(Error::InvalidOptions(format!(
+                    "{} needs a 2×2 Bayer file and this one is X-Trans; \
+                     use --mode pixel-local (or --preset best)",
+                    opts.mode.name()
+                )))
             }
             Mode::Pixel | Mode::PixelLocal => {}
         }
@@ -314,6 +328,9 @@ pub fn convert(input: &[u8], opts: &Options) -> Result<Converted, Error> {
         Mode::Pixel => mono::pixel(&cfa, opts.weights),
         Mode::PixelLocal => mono::pixel_local(&cfa, opts.weights),
         Mode::PixelEdge => mono::pixel_edge(&cfa, opts.weights),
+        Mode::PixelMdl => mono::pixel_mdl(&cfa, opts.weights),
+        Mode::PixelPhoton => mono::pixel_photon(&cfa, opts.weights),
+        Mode::PixelHdr => mono::pixel_hdr(&cfa, opts.weights),
     };
     let (dng, encode_warnings) = encode::encode(&mono, &meta, opts.mode, opts.compression)?;
     warnings.extend(encode_warnings);

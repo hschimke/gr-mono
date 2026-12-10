@@ -24,7 +24,7 @@ grmono ~/Pictures/GR/2026-12-05/
 grmono [OPTIONS] <INPUT>...
 
   --preset <best|day|night> settings that suit most shots of that kind
-  --mode <merge4|pixel|pixel-local|pixel-edge>
+  --mode <merge4|pixel|pixel-local|pixel-edge|pixel-mdl|pixel-photon|pixel-hdr>
                             conversion mode            [default: merge4]
   --filter <none|red>       colour filter to emulate   [default: none]
   --weights <R,G,B>         custom channel weights (overrides --filter)
@@ -47,6 +47,19 @@ grmono [OPTIONS] <INPUT>...
   from its neighbours: the one mode that does that. Bayer only, about twice
   as slow as pixel-local, and needs about 2 GB of memory per file. See the
   [design](docs/design.md#pixel-with-edge-aware-colour-experimental).
+- **pixel-mdl** (experimental): starts from pixel-edge and refines the
+  colour carriers with a tile-wise 2D linear-predictive MDL objective plus
+  ratio Huber TV, cutting residual grid on fine weaves and bright night
+  lights. Bayer only, about 7.5 s per 26MP file.
+- **pixel-photon** (experimental): starts from pixel-edge, estimates the
+  frame's Poisson–Gaussian noise in electron counts, and completes absorbed
+  dye photons via a Gamma–Poisson posterior. Leaves clean frames identical
+  to pixel-edge while cutting shadow and weak-channel noise. Bayer only,
+  about 5.3 s per 26MP file.
+- **pixel-hdr** (experimental): identical to pixel-edge on unclipped
+  blocks, while recovering partially clipped highlights from unclipped
+  companion channels instead of falling back to a 2×2 merge 4 staircase.
+  Bayer only, about 7.3 s per 26MP file.
 
 If you don't want to pick, use a preset. They come from comparing every
 mode on 30 GR IV samples:

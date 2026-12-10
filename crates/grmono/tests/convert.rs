@@ -51,7 +51,14 @@ fn flat_grey_is_flat_in_every_mode() {
     assert_eq!(ifd.uint(tag::SAMPLES_PER_PIXEL), Some(1));
     assert_flat(&px, 0.18, 5e-4);
 
-    for mode in [Mode::Pixel, Mode::PixelLocal, Mode::PixelEdge] {
+    for mode in [
+        Mode::Pixel,
+        Mode::PixelLocal,
+        Mode::PixelEdge,
+        Mode::PixelMdl,
+        Mode::PixelPhoton,
+        Mode::PixelHdr,
+    ] {
         let out = convert(&dng, &opts(mode)).unwrap();
         assert_eq!((out.width, out.height), (20, 16), "{mode:?}");
         let (ifd, px) = read(&out.dng);
@@ -431,15 +438,20 @@ fn merge4_refuses_xtrans_and_names_the_fix() {
 }
 
 #[test]
-fn pixel_edge_refuses_xtrans_and_names_the_fix() {
+fn pixel_edge_and_experimental_modes_refuse_xtrans_and_name_the_fix() {
     let dng = SynthDng::xtrans(42, 40).fill(|_, _, _| 0.18).to_bytes();
-    let err = convert(&dng, &opts(Mode::PixelEdge))
-        .unwrap_err()
-        .to_string();
-    assert!(
-        err.contains("X-Trans") && err.contains("pixel-local"),
-        "{err}"
-    );
+    for mode in [
+        Mode::PixelEdge,
+        Mode::PixelMdl,
+        Mode::PixelPhoton,
+        Mode::PixelHdr,
+    ] {
+        let err = convert(&dng, &opts(mode)).unwrap_err().to_string();
+        assert!(
+            err.contains("X-Trans") && err.contains("pixel-local"),
+            "{mode:?}: {err}"
+        );
+    }
 }
 
 #[test]

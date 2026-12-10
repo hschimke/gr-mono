@@ -634,6 +634,32 @@ T2 bar strictly** under the pre-set rules.
 **Time.** All 10 premise gates ran in ~28 s total; total ladder compute across
 all four survivors (including four full T2 runs) was **326.7 s** (~5.4 min).
 
+### Porting the round-2 contenders to grmono
+
+All three T2 contenders are now experimental Bayer-only modes in `grmono`
+and `grmono-cli`, sharing `crates/grmono/src/edge.rs`'s diffused carrier
+front end:
+
+- `--mode pixel-mdl` (`crates/grmono/src/mdl.rs`, `lam_c = 0.002`,
+  `step = 0.08`, `tile = 32`),
+- `--mode pixel-photon` (`crates/grmono/src/photon.rs`, `sig_boost = 8.0`,
+  `cv_min = 0.02`, automatic `(a, b)` noise fit),
+- `--mode pixel-hdr` (`crates/grmono/src/hdr.rs`, `steps = 32`,
+  `neutral_pull = 0.05`).
+
+All three pass Rust-vs-Python parity on three real GR IV crops
+(`tests/test_rust_v2_parity.py`, `< 2e-3` max difference), pass all 100
+workspace Rust tests, and build cleanly for `wasm32-unknown-unknown
+--no-default-features`. On real 26MP night shot `R0000508.DNG` (release
+build, lossless JPEG):
+
+| Mode | Wall time | Output size |
+|---|---|---|
+| `pixel-edge` | 5.02 s | 31 MB |
+| `pixel-photon` | 5.33 s | 29 MB |
+| `pixel-hdr` | 7.29 s | 31 MB |
+| `pixel-mdl` | 7.55 s | 30 MB |
+
 ## Reproduce
 
 From the repository root, once per sample:

@@ -32,6 +32,10 @@ Goals
   - **Pixel with edge-aware colour** (experimental, added Dec 9, 2026, see
     [below](#pixel-with-edge-aware-colour-experimental)): like pixel with
     local gains, but the colour follows hue edges.
+  - **Round-2 experimental modes** (`pixel-mdl`, `pixel-photon`,
+    `pixel-hdr`, added Dec 10, 2026, see
+    [below](#round-2-experimental-modes-dec-10-2026)): three opt-in
+    extensions on top of `pixel-edge` from the second paradigm round.
 - An optional red-filter setting that imitates the Monochrome's built-in red
   filter.
 - Output is a linear monochrome DNG that opens in the user's raw editor.
@@ -50,11 +54,17 @@ Non-goals (v1)
 Anti-goals (failure even if it runs)
 
 - Any interpolation between neighbouring photosites. That is demosaicing by
-  another name. Two modes are deliberate exceptions, each opted into by
-  name. In pixel with local gains, neighbours set a smooth gain for each
-  photosite, but never its value or detail. In pixel with edge-aware colour
-  (experimental) they set a sharper gain, and at the few sites whose own
-  channel is too weak to trust they set the value itself.
+  another name. The modes opted into by name below are deliberate
+  exceptions. In pixel with local gains, neighbours set a smooth gain for
+  each photosite, but never its value or detail. In pixel with edge-aware
+  colour (`pixel-edge`, experimental) and `pixel-mdl` (experimental) they
+  set a sharper gain, and at the few sites whose own channel is too weak to
+  trust they set the value itself. `pixel-photon` (experimental) extends
+  that weak-channel completion smoothly across noisy sites via a
+  Gamma–Poisson posterior in estimated electron counts (which acts as light
+  noise reduction in shadows while leaving clean frames unchanged).
+  `pixel-hdr` (experimental) replaces the 2×2 `merge4` clip fallback on
+  partially clipped blocks with companion-channel highlight reconstruction.
 - Baked-in processing: gamma, sharpening, noise reduction or tone curves.
   The output must stay a raw, linear file.
 - Modifying or overwriting the original DNGs.
@@ -397,6 +407,36 @@ against 2.1 s and 1.2 GB for colour-aware pixel with local gains. It stays
 experimental until it has been judged by eye against colour-aware pixel with
 local gains on many more real files.
 
+### Round-2 experimental modes (Dec 10, 2026)
+
+Three experimental Bayer-only modes ported from the three T2 contenders of
+`experiments/moire/REPORT.md` ("Nine new paradigms, round 2"). All three
+share `pixel-edge`'s front end (`crates/grmono/src/edge.rs`) and match their
+Python prototypes to within 2e-3 on real GR IV crops
+(`experiments/moire/tests/test_rust_v2_parity.py`).
+
+- **`--mode pixel-mdl`** (`crates/grmono/src/mdl.rs`): alternates fitting a
+  constrained mirror-symmetric 3-tap 2D linear predictor per 32×32 tile
+  with ratio-domain Huber TV gradient steps on `(C1, C2)`. First method in
+  the benchmark to break 23 dB on `weave` and cuts real streetlamp/plate
+  carrier energy by 40–50%. About 7.5 s on a 26MP file (`R0000508.DNG`,
+  30 MB compressed vs 31 MB for `pixel-edge`).
+- **`--mode pixel-photon`** (`crates/grmono/src/photon.rs`): estimates the
+  frame's Poisson–Gaussian noise model `(a, b)` from same-colour second
+  differences, converts to real electron counts, and completes absorbed dye
+  photons via the exact Gamma–Poisson posterior with signal-preserving
+  structural variance (`sig_boost = 8.0`, `cv_min = 0.02`). Identical to
+  `pixel-edge` on clean frames; beat `pixel-edge` on 17 of 19 benchmark
+  scenes and cut real shadow noise by 35–48%. About 5.3 s on a 26MP file
+  (`R0000508.DNG`, 29 MB compressed).
+- **`--mode pixel-hdr`** (`crates/grmono/src/hdr.rs`): identical to
+  `pixel-edge` on unclipped blocks; where a clipped 2×2 block retains at
+  least one unclipped colour channel (58–100% of clipped blocks on real GR
+  IV shots), diffuses chromaticity ratios inward from bright interior
+  unclipped halos and reconstructs the highlight smoothly from unclipped
+  companion sites instead of falling back to a 2×2 `merge4` staircase.
+  About 7.3 s on a 26MP file (`R0000508.DNG`, 31 MB compressed).
+
 ### Write the DNG
 
 - Values: 16-bit with a small fixed offset, and BlackLevel set to that
@@ -435,7 +475,7 @@ exits non-zero if any file failed.
 
     grmono [OPTIONS] <INPUT>...
 
-      --mode <merge4|pixel|pixel-local|pixel-edge>
+      --mode <merge4|pixel|pixel-local|pixel-edge|pixel-mdl|pixel-photon|pixel-hdr>
                                 conversion mode            [default: merge4]
       --filter <none|red>       filter emulation preset    [default: none]
       --weights <R,G,B>         custom channel weights (overrides --filter)

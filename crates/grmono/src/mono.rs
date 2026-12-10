@@ -440,19 +440,9 @@ fn pixel_local_cells<const S: usize>(cfa: &CfaImage, weights: Weights, cells: Ce
     }
 }
 
-/// Pixel with edge-aware colour: one grey pixel per photosite, with no
-/// filter grid, whose colour follows hue edges closely.
-///
-/// Experimental. The colour at each site is estimated from its neighbours by
-/// edge-aware diffusion of colour ratios (see [`crate::edge`] for the
-/// maths), and each site's own value is divided by it, as pixel-local divides
-/// by its smooth gains. Unlike pixel-local the colour field is sharp at hue
-/// edges, so coloured detail and colour boundaries don't leave a grid. Where a
-/// site's channel is weak for the local colour (a blue site under a red
-/// light) its own value can't be trusted, and its value is built from the
-/// neighbourhood instead: the one place any mode lets neighbours set a value.
-/// Blocks with a clipped photosite take merge 4's value, as in pixel-local.
-pub fn pixel_edge(cfa: &CfaImage, weights: Weights) -> MonoImage {
+/// Block-level merge 4 values, clip flags, and per-photosite `ok` mask (1.0 on
+/// unclipped blocks, 0.0 on blocks containing any clipped photosite).
+fn bayer_clip_context(cfa: &CfaImage, weights: Weights) -> (Vec<f32>, Vec<bool>, Vec<f32>) {
     let (bw, bh) = (cfa.width / 2, cfa.height / 2);
     let share = merge4_shares(cfa, weights);
     let mut m = vec![0f32; bw * bh];
@@ -469,19 +459,18 @@ pub fn pixel_edge(cfa: &CfaImage, weights: Weights) -> MonoImage {
             }
         }
     }
-    // Sites past the last whole block (odd sizes) join the block before.
-    let block = |r: usize, c: usize| (r / 2).min(bh - 1) * bw + (c / 2).min(bw - 1);
     let width = cfa.width;
+    let block = |r: usize, c: usize| (r / 2).min(bh - 1) * bw + (c / 2).min(bw - 1);
     let ok: Vec<f32> = (0..width * cfa.height)
-        .map(|i| {
-            if clipped[block(i / width, i % width)] {
-                0.0
-            } else {
-                1.0
-            }
-        })
+        .map(|i| if clipped[block(i / width, i % width)] { 0.0 } else { 1.0 })
         .collect();
-    let mono = crate::edge::edge_mono(cfa, weights, &ok);
+    (m, clipped, ok)
+}
+
+fn finish_with_clip_rule(cfa: &CfaImage, mono: &[f32], m: &[f32], clipped: &[bool]) -> MonoImage {
+    let (bw, bh) = (cfa.width / 2, cfa.height / 2);
+    let width = cfa.width;
+    let block = |r: usize, c: usize| (r / 2).min(bh - 1) * bw + (c / 2).min(bw - 1);
     let data = (0..width * cfa.height)
         .map(|i| {
             let b = block(i / width, i % width);
@@ -496,6 +485,68 @@ pub fn pixel_edge(cfa: &CfaImage, weights: Weights) -> MonoImage {
         width,
         height: cfa.height,
         data,
+    }
+}
+
+/// Pixel with edge-aware colour: one grey pixel per photosite, with no
+/// filter grid, whose colour follows hue edges closely.
+///
+/// Experimental. The colour at each site is estimated from its neighbours by
+/// edge-aware diffusion of colour ratios (see [`crate::edge`] for the
+/// maths), and each site's own value is divided by it, as pixel-local divides
+/// by its smooth gains. Unlike pixel-local the colour field is sharp at hue
+/// edges, so coloured detail and colour boundaries don't leave a grid. Where a
+/// site's channel is weak for the local colour (a blue site under a red
+/// light) its own value can't be trusted, and its value is built from the
+/// neighbourhood instead: the one place any mode lets neighbours set a value.
+/// Blocks with a clipped photosite take merge 4's value, as in pixel-local.
+pub fn pixel_edge(cfa: &CfaImage, weights: Weights) -> MonoImage {
+    let (m, clipped, ok) = bayer_clip_context(cfa, weights);
+    let mono = crate::edge::edge_mono(cfa, weights, &ok);
+    finish_with_clip_rule(cfa, &mono, &m, &clipped)
+}
+
+/// Experimental. Pixel with 2D linear-predictive MDL refinement: starts from
+/// [`pixel_edge`] and refines the colour carriers to minimise a tile-wise
+/// symmetric 2D linear-prediction residual plus ratio Huber TV (see
+/// [`crate::mdl`]). Cuts grid energy around fine weaves, colour edges and
+/// bright night lights while keeping constant-hue gradients unbiased.
+pub fn pixel_mdl(cfa: &CfaImage, weights: Weights) -> MonoImage {
+    let (m, clipped, ok) = bayer_clip_context(cfa, weights);
+    let mono = crate::mdl::mdl_mono(cfa, weights, &ok);
+    finish_with_clip_rule(cfa, &mono, &m, &clipped)
+}
+
+/// Experimental. Pixel with quantum photon-thinning inversion: starts from
+/// [`pixel_edge`], estimates the frame's Poisson–Gaussian noise model in real
+/// electron counts, and completes absorbed dye photons via the Gamma–Poisson
+/// posterior (see [`crate::photon`]). Clean frames match [`pixel_edge`]; noisy
+/// shadows and saturated lights gain cleaner tones with far less false detail.
+pub fn pixel_photon(cfa: &CfaImage, weights: Weights) -> MonoImage {
+    let (m, clipped, ok) = bayer_clip_context(cfa, weights);
+    let mono = crate::photon::photon_mono(cfa, weights, &ok);
+    finish_with_clip_rule(cfa, &mono, &m, &clipped)
+}
+
+/// Experimental. Pixel with partially clipped highlight recovery: identical to
+/// [`pixel_edge`] on unclipped blocks, but where a clipped 2×2 block still has
+/// at least one unclipped colour channel, chromaticity is diffused inward from
+/// the unclipped halo and companion channel(s) reconstruct the highlight
+/// smoothly without a 2×2 merge-4 staircase (see [`crate::hdr`]).
+pub fn pixel_hdr(cfa: &CfaImage, weights: Weights) -> MonoImage {
+    let (m, clipped, ok) = bayer_clip_context(cfa, weights);
+    let (bw, bh) = (cfa.width / 2, cfa.height / 2);
+    let width = cfa.width;
+    let block = |r: usize, c: usize| (r / 2).min(bh - 1) * bw + (c / 2).min(bw - 1);
+    let merge4_up: Vec<f32> = (0..width * cfa.height)
+        .map(|i| m[block(i / width, i % width)])
+        .collect();
+    let _ = clipped;
+    let mono = crate::hdr::hdr_mono(cfa, weights, &ok, &merge4_up);
+    MonoImage {
+        width,
+        height: cfa.height,
+        data: mono.into_iter().map(|v| v.min(1.0)).collect(),
     }
 }
 
@@ -1096,5 +1147,67 @@ mod tests {
             .for_each(|(i, s)| *s -= (i * 7 % 23) as u16);
         let out = pixel_edge(&cfa, Weights::NONE);
         assert!(out.data.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn round2_experimental_modes_keep_core_invariants() {
+        let grey = mosaic(24, 24, RGGB, BLACK, DAYLIGHT, |_, _, _| 0.18);
+        let orange = mosaic(24, 24, RGGB, BLACK, DAYLIGHT, |_, _, c| match c {
+            Red => 0.6,
+            Green => 0.2,
+            Blue => 0.05,
+        });
+        let orange_m = merge4(&orange, Weights::NONE).at(0, 0);
+        let blown = mosaic(12, 12, RGGB, BLACK, DAYLIGHT, |_, _, _| 4.0);
+        let odd = mosaic(9, 7, RGGB, BLACK, DAYLIGHT, |_, _, _| 0.3);
+        let mut dark = mosaic(16, 16, RGGB, BLACK, DAYLIGHT, |_, _, _| 0.0);
+        dark.samples
+            .iter_mut()
+            .enumerate()
+            .for_each(|(i, s)| *s -= (i * 7 % 23) as u16);
+
+        let fns: [(&str, fn(&CfaImage, Weights) -> MonoImage); 3] = [
+            ("pixel_mdl", pixel_mdl),
+            ("pixel_photon", pixel_photon),
+            ("pixel_hdr", pixel_hdr),
+        ];
+        for (name, f) in fns {
+            assert_flat(&f(&grey, Weights::NONE), 0.18, 5e-4);
+            assert_flat(&f(&grey, Weights::RED), 0.18, 5e-4);
+            assert_flat(&f(&orange, Weights::NONE), orange_m, 1e-3);
+            assert_flat(&f(&blown, Weights::NONE), 1.0, 1e-4);
+            let o = f(&odd, Weights::NONE);
+            assert_eq!((o.width, o.height), (9, 7), "{name}");
+            assert_flat(&o, 0.3, 5e-4);
+            assert!(
+                f(&dark, Weights::NONE).data.iter().all(|v| v.is_finite()),
+                "{name} non-finite on below-black"
+            );
+        }
+    }
+
+    #[test]
+    fn pixel_hdr_recovers_partially_clipped_red_highlight_above_merge4() {
+        // Red clips at 1.0 in raw units while Green/Blue remain unclipped inside a
+        // bright warm light surrounded by an unclipped halo of the same hue.
+        let cfa = mosaic(32, 32, RGGB, BLACK, DAYLIGHT, |r, c, color| {
+            let d = ((r as f32 - 16.0).hypot(c as f32 - 16.0)).max(0.0);
+            let scale = if d < 4.0 { 3.5 } else { 1.2 };
+            match color {
+                Red => scale * 1.0,
+                Green => scale * 0.1,
+                Blue => scale * 0.04,
+            }
+        });
+        let hdr = pixel_hdr(&cfa, Weights::NONE);
+        let edge = pixel_edge(&cfa, Weights::NONE);
+        // Inside the clipped core (R clipped, G & B unclipped), hdr recovers the
+        // higher true brightness instead of capping Red at 1.0 as merge4 does.
+        assert!(
+            hdr.at(16, 16) > edge.at(16, 16) + 0.1,
+            "hdr {} vs edge {}",
+            hdr.at(16, 16),
+            edge.at(16, 16)
+        );
     }
 }
