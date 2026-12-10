@@ -32,3 +32,12 @@ def test_case_crop_and_baselines(tmp_path, monkeypatch):
     cases.warm(["colour_edges"], [0], [None], 128)
     for b in cases.BASELINES:
         assert cases.baseline(b, "colour_edges", 0, None, 128).shape == (128, 128)
+
+
+def test_python_baseline_leaves_module_settings_alone(tmp_path, monkeypatch):
+    from params import MODULES
+    monkeypatch.setattr(cache, "ROOT", tmp_path)
+    snap = lambda: {(m.__name__, k): v for m in set(MODULES.values()) for k, v in vars(m).items() if k.isupper()}
+    before = snap()
+    cases.baseline("B_diffusion", "colour_edges", 0, None, 64)
+    assert snap() == before

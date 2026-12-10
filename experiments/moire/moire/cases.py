@@ -57,10 +57,19 @@ def case(name: str, seed: int, iso: float | None, n: int) -> Case:
 
 
 def _python_baseline(method: str, c: Case) -> np.ndarray:
-    from params import apply_tuned
+    """Run a registered method with its tuned settings, then put every tuned
+    module's settings back, so caching a baseline doesn't change what other
+    code in this process sees."""
+    from params import MODULES, apply_tuned
     from .registry import METHODS
-    apply_tuned()
-    return METHODS[method](c.cfa)
+    saved = [(m, {k: v for k, v in vars(m).items() if k.isupper()}) for m in set(MODULES.values())]
+    try:
+        apply_tuned()
+        return METHODS[method](c.cfa)
+    finally:
+        for m, attrs in saved:
+            for k, v in attrs.items():
+                setattr(m, k, v)
 
 
 def warm(names, seeds, isos, n) -> None:
@@ -93,3 +102,6 @@ def baseline(method: str, name: str, seed: int, iso: float | None, n: int) -> np
             warm([name], [seed], [iso], n)
         return cached(("baseline", method, name, seed, iso, n), lambda: None)
     return cached(("baseline", method, name, seed, iso, n), lambda: _python_baseline(method, case(name, seed, iso, n)))
+
+
+from .spectral import scenes as _spectral_scenes  # noqa: E402,F401  (registers spectral cases)
