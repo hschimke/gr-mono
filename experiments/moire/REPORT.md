@@ -41,6 +41,16 @@ Dec 9, 2026 · branch `claude/moire-pattern-analysis-6f2d7c` ·
   can't tell fine detail from a hue edge well enough: a wrong choice at an
   edge costs more than the wide window gains on detail. See
   [The hybrid](#the-hybrid-h).
+- **S, the image as its own burst, is the first method to beat B on
+  repeated structure without inventing more detail.** It finds repeats of
+  each patch elsewhere in the same frame at odd and fractional offsets, so
+  each repeat was seen through different colour filters, and fuses their
+  photosites. On four repetitive scenes it gains 1.08 dB over B (bricks
+  +3.7 dB), stays level on the original six (+0.03 dB), and its false detail
+  is no worse than B's on any of twelve scenes. It needed one extra round to
+  stop fusing different letters on a page as if they were copies. It is about 350× slower than B
+  in Python, and on real crops it looks like B. See
+  [The image as its own burst](#the-image-as-its-own-burst-s).
 
 ## What was built
 
@@ -56,13 +66,14 @@ prototype code, not part of `grmono`.
 | `B_diffusion` (`_D`) | A 3×3 binomial kills the exact carriers. Perona–Malik diffusion of the ratio products follows, gated by hue gradients. Seeded from A (or D). | `moire/diffusion.py` |
 | `C_variational` | Fits `u = L·(1 + c1·s1 + c2·s2)` with total variation on hue and a light total variation on L. Solved by monotone gradient descent, from B. | `moire/variational.py` |
 | `H_hybrid`, `H_edge_only` | Blends pixel-local's output (wide window) with B's (narrow window), by a switch that turns on at hue edges. `H_edge_only` uses the gradient of the wide hue field alone; `H_hybrid` also switches where B and the wide field disagree. | `moire/hybrid.py` |
+| `S_selfburst` | Matches each 8×8 patch against the rest of the frame on B's estimate, keeps up to 8 copies at sub-photosite offsets, and splats their photosites onto the reference grid per colour. Where every channel is measured, that replaces B; elsewhere it fades back to B. Two passes. | `moire/selfburst/` |
 | `D_dehum` | Each row and column is an audio track, with the grid as hum at Nyquist. A log-domain Kalman/RTS smoother tracks it with jump re-lock, and row/column disagreement triggers a merge 4 fallback. | `moire/dehum.py` |
 
 All of them share one identity, `v = L + C1·s1 + C2·s2` (`moire/cfa.py`), so
 any carrier estimate turns into mono the same way. Five safety tests run
 against every method: clipped highlights, shadow noise, Bayer phase, the red
 filter, and frame borders. All pass except that `pixel` is marked as an
-expected failure on three of them, as designed. 106 tests in all.
+expected failure on three of them, as designed. 137 tests in all, with S's.
 
 ## Synthetic benchmark
 
@@ -93,6 +104,7 @@ output has beyond the truth's, lower is better):
 | C_variational | **33.4** | 0.20 | 4.51 | 53 s |
 | H_hybrid | 32.7 | 0.54 | 1.68 | 0.31 s |
 | H_edge_only | 32.6 | 0.24 | 3.89 | 0.31 s |
+| S_selfburst | 32.8 | 0.54 | 1.61 | 70 s |
 
 (`pixel` averages 37.5 only because it is exact on the neutral scene, 130 dB.
 Everywhere else it is the worst.)
@@ -110,6 +122,7 @@ PSNR by scene:
 | C_variational | 27.2 | 23.4 | 34.5 | 48.6 | 36.7 | 29.9 |
 | H_hybrid | 26.2 | 23.7 | 36.9 | 50.1 | 35.0 | 24.4 |
 | H_edge_only | 26.7 | 23.7 | 34.0 | 49.9 | 35.0 | 26.2 |
+| S_selfburst | 25.9 | 23.9 | 37.4 | 50.2 | 35.0 | 24.2 |
 
 False detail by scene, for the full-size candidates:
 
@@ -123,6 +136,7 @@ False detail by scene, for the full-size candidates:
 | C_variational | 0.016 | 0.41 | 23.0 | 3.4 | 0.30 | 0.009 |
 | H_hybrid | 0.028 | 0.32 | 6.1 | 3.6 | 0.084 | 0.005 |
 | H_edge_only | 0.026 | 0.32 | 19.2 | 3.7 | 0.084 | 0.006 |
+| S_selfburst | 0.025 | 0.29 | 5.7 | 3.6 | 0.084 | 0.003 |
 
 PSNR by noise level:
 
@@ -201,6 +215,90 @@ zone plate and neutral detail, and B's behaviour at colour edges. It didn't.
 - **On real crops** both hybrids look like B, with no dot pattern by the
   lights and no black dots.
 
+### The image as its own burst (S)
+
+Every method above is local: it can only guess whether fine detail near
+Nyquist is brightness or colour. A burst of frames settles that, because
+each frame sees the scene through the filters at a different offset. With
+one frame, S uses the next best thing: the scene repeating *itself*.
+Bricks, windows, text and weaves put the same patch at many places, and a
+copy at an odd or fractional offset was sampled through different filters.
+([design](../../docs/superpowers/specs/2026-12-09-self-burst-mono-design.md),
+[plan](../../docs/superpowers/plans/2026-12-09-self-burst-mono.md))
+
+- **Matching** runs on B's estimate, blurred by one photosite. B's errors
+  repeat every 2 photosites, so unblurred it prefers even offsets, which add
+  no colour diversity. Each offset parity gets a quarter of the 8 slots,
+  refined to sub-photosite accuracy. A copy must explain 90% of the patch's
+  structure, and a patch needs structure 4× its noise to be matched at all.
+- **Fusion** splats each copy's photosites onto the reference grid with a
+  tent kernel, per colour, weighted by match quality. Coverage at a site is
+  how well its weakest channel is *measured*. The output is the fused
+  estimate where coverage is high and B where it isn't.
+- **Tuning** maximised PSNR on the training seeds subject to false detail no
+  worse than max(1.1× B, B + 0.01) on every scene: the constrained objective
+  recommended in the first round. All nine settings tried passed.
+
+Four repetitive scenes were added (bricks with stamped detail, a text page,
+a fine weave, a facade whose window period drifts 1% per window) and two
+adversarial ones held out of tuning: a near-repeat whose copies differ in
+detail, and a hue repeat whose halves match in brightness but not colour.
+
+PSNR, same seeds and noise levels as above:
+
+| Method | Bricks | Text page | Weave | Facade | Near-repeat | Hue repeat |
+|---|---|---|---|---|---|---|
+| pixel_local | 23.8 | 26.9 | 15.3 | 21.0 | 28.3 | 29.6 |
+| bilinear | 28.5 | 22.1 | **22.1** | 24.3 | 25.1 | 32.9 |
+| B_diffusion | 28.7 | 24.7 | 18.1 | 25.4 | 27.5 | 33.6 |
+| C_variational | 23.4 | **27.6** | 15.5 | 25.8 | 28.8 | **35.7** |
+| S_selfburst | **32.4** | 24.9 | 18.1 | **25.8** | **32.1** | 35.3 |
+
+False detail on the same scenes:
+
+| Method | Bricks | Text page | Weave | Facade | Near-repeat | Hue repeat |
+|---|---|---|---|---|---|---|
+| pixel_local | 0.79 | 0.097 | 20.5 | 0.53 | 0.10 | 2.17 |
+| bilinear | 0.018 | 0.008 | 4.0 | 0.015 | 0.008 | 0.015 |
+| B_diffusion | 0.084 | 0.035 | 11.2 | 0.098 | 0.032 | 0.072 |
+| C_variational | 0.89 | 0.055 | 20.1 | 0.098 | 0.085 | 0.17 |
+| S_selfburst | 0.034 | 0.025 | 11.2 | 0.086 | 0.010 | 0.063 |
+
+Targets, set in the design before the build, against B:
+
+| Target | Round one | Round two |
+|---|---|---|
+| Repetitive four, mean PSNR ≥ +1.00 dB | +0.90, missed | **+1.08, met** |
+| Original six, mean PSNR ≥ −0.20 dB | +0.11, met | +0.03, met |
+| False detail admissible on all twelve | met | met |
+
+- **Where it works.** Bricks gain 3.7 dB over B and 4.0 over bilinear, with
+  less than half B's false detail. The near-repeat, built to fool it, gains
+  4.5 dB: its copies differ in detail, but enough of each patch repeats for
+  the fusion to help. The gain holds under noise: +1.2 dB on the repetitive
+  four with no noise, +0.9 at gain 400.
+- **Where it doesn't.** The weave's threads are 1.55 photosites apart,
+  finer than the sensor can sample. B's estimate of it is wrong (18 dB),
+  matching on that estimate finds nothing, and S falls back to B everywhere.
+  Bilinear is best there, and every method is under 23 dB.
+- **Round two.** Round one lost 0.19 dB to B on the text page. Against the
+  truth, 59% of the copies it accepted on text left over 30% of the patch
+  unexplained, against 5% on the facade: the blurred guide made different
+  letters look alike. Making the matcher stricter (less blur, or a copy must
+  explain 95–97%) gained 0.5 dB on text but cost bricks 2–4 dB, because
+  true odd-offset copies differ from B by exactly the detail they fix. The
+  one change made instead: the second pass checks each copy's photosites
+  against the first pass's fused result with a tight tolerance (30%), not
+  against B. Copies of a different letter disagree with what the other
+  copies say; true copies agree. Text went from −0.19 to +0.21 dB against B,
+  bricks rose a little, the facade dropped 0.02 dB and the held-out
+  near-repeat 0.13 dB. The 30% was picked from a four-value probe on two of
+  the reporting seeds, so its benchmark gain is slightly flattered.
+- **What it still doesn't solve.** On text, C and pixel-local are 2–3 dB
+  better than S. Both keep constant-hue detail that B smooths, and S only
+  gains where it finds copies. S is also level with B, not better, on the
+  original six, which have no repeats, and 0.3 dB worse on the zone plate.
+
 ## Real GR IV crops
 
 Nine crops, 384² photosites each, picked by eye; the automatic picker chose
@@ -229,6 +327,13 @@ By eye:
   wash.
 - **D** looks like merge 4 with less noise: soft, with no artefacts.
 - **H_hybrid and H_edge_only** look like B.
+- **S_selfburst** looks like B on all nine crops, with no seams, cloned
+  patches or blocks. Its sheets add a coverage map and a copies count.
+  Coverage is high along the windows' railings and balcony edges, the
+  antenna's wires, the tail light's body and the shirt's stripes, and
+  near zero in foliage and leaves, which don't repeat. It is also high in
+  the street lamp's smooth glow, where copies of a gradient agree with B
+  and change nothing visible.
 - **Every neighbour-based method** shows a blocky staircase where a clipped
   light meets its glow. That is the shared clipped-block rule (all four
   sites take merge 4), not the methods. pixel-local has it too.
@@ -261,6 +366,13 @@ to 1.3%, which is why the benchmark uses the grid of the error instead.
   land within a small multiple of pixel-local's 1.1 s per frame. That is an
   estimate, not measured.
 - **Real-file quality is by eye only,** on nine crops, with no ground truth.
+- **The repetitive scenes are mine too,** and built to repeat. How often real
+  photographs have repeats that survive S's checks is not known; on the nine
+  crops S makes no visible difference.
+- **S is slow.** About 70 s per 512² in Python with 8 jobs sharing the CPU,
+  mostly brute-force matching over a ±42 photosite search. A full
+  24-megapixel frame is about 90 such tiles: over ten minutes on 8 cores
+  as written, against about a second for pixel-local in Rust.
 
 ## Recommendation and next experiment
 
@@ -275,6 +387,12 @@ to 1.3%, which is why the benchmark uses the grid of the error instead.
    the wildcard that clearly worked: no black dots.
 4. **Then port the winner to Rust as an experimental mode.** It must beat
    bilinear on real files by eye, not just pixel-local.
+5. **Keep S as a research direction, not a mode.** It proves that a single
+   frame holds measurements a local method can't use, and that they can be
+   used without inventing detail. Before any port it needs a faster matcher
+   (a coarse-to-fine or FFT search), a stronger guide than B for matching
+   (C, or S's own first pass), and real photographs where repeats visibly
+   matter: brickwork, tiled roofs, printed pages at distance.
 
 ## Reproduce
 
@@ -289,11 +407,14 @@ Then from `experiments/moire`:
 ```bash
 uv run pytest
 PYTHONPATH=. uv run python tune.py D B C D2 B2 H H2 HE   # training seeds only
+PYTHONPATH=. uv run python tune.py S                     # S, with B frozen and false detail capped
 PYTHONPATH=. uv run python run_bench.py
 PYTHONPATH=. uv run python run_real.py
+PYTHONPATH=. uv run python summarise.py                 # group means and S's targets
 ```
 
 `tune.py` appends to `results/tuning.csv`, and the best row ever written
-wins, so delete the file first for a clean re-tune. `run_bench.py` and
+wins, so delete the file first for a clean re-tune. For `S_selfburst` the
+best *admissible* row wins. `run_bench.py` and
 `run_real.py` take method names to re-run only those, keeping the other
 rows.
