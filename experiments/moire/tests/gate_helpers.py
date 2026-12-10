@@ -47,3 +47,15 @@ def two_colour_planes(shape=(128, 256), seed=0):
     c = np.where(np.arange(shape[1])[None, :, None] < shape[1] // 2, a, b)
     rgb = t[..., None] * c / c[..., 1:2]
     return np.stack([rgb[..., 0], rgb[..., 1], rgb[..., 1], rgb[..., 2]])
+
+
+def two_material_step(col=33, shape=(64, 64), a=(0.6, 0.3, 0.1), b=(0.1, 0.3, 0.6), seed=0, with_truth=False):
+    """Two flat-hued materials with a little shared luminance texture, the
+    hue changing at column `col` (odd: inside a 2x2 block). Returns the
+    noiseless mosaic and the truth label per site (1 right of the step)."""
+    from moire.scenes import NEUTRAL, mosaic
+    t = texture(shape, seed, sigma=3.0) / 0.3
+    img = np.where((np.arange(shape[1]) >= col)[None, :, None], np.array(b), np.array(a)) * t[..., None]
+    cfa, truth = mosaic(img, np.array([[0, 1], [1, 2]]), NEUTRAL, np.ones(3), None, 0)
+    labels = np.broadcast_to(np.arange(shape[1]) >= col, shape).astype(int)
+    return (cfa, labels, truth) if with_truth else (cfa, labels)
