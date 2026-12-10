@@ -51,7 +51,7 @@ fn flat_grey_is_flat_in_every_mode() {
     assert_eq!(ifd.uint(tag::SAMPLES_PER_PIXEL), Some(1));
     assert_flat(&px, 0.18, 5e-4);
 
-    for mode in [Mode::Pixel, Mode::PixelLocal] {
+    for mode in [Mode::Pixel, Mode::PixelLocal, Mode::PixelEdge] {
         let out = convert(&dng, &opts(mode)).unwrap();
         assert_eq!((out.width, out.height), (20, 16), "{mode:?}");
         let (ifd, px) = read(&out.dng);
@@ -227,7 +227,7 @@ fn metadata_crop_and_opcodes_carry_over() {
 fn lossless_jpeg_output_is_tiled_and_recognised_as_monochrome() {
     use grmono::Compression;
     let dng = SynthDng::new(24, 20).fill(|_, _, _| 0.18).to_bytes();
-    for mode in [Mode::Merge4, Mode::Pixel, Mode::PixelLocal] {
+    for mode in [Mode::Merge4, Mode::Pixel, Mode::PixelLocal, Mode::PixelEdge] {
         let opts = Options {
             mode,
             compression: Compression::LosslessJpeg,

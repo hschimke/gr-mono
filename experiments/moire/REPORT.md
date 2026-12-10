@@ -379,6 +379,29 @@ to 1.3%, which is why the benchmark uses the grid of the error instead.
   24-megapixel frame is about 90 such tiles: over ten minutes on 8 cores
   as written, against about a second for pixel-local in Rust.
 
+## Porting B to grmono
+
+B is now grmono's experimental `--mode pixel-edge` (`crates/grmono/src/edge.rs`).
+
+- **Keeping grmono's rule cost too much.** The rule is that neighbours may
+  set a photosite's gain, never its value. Most of B already obeys it: each
+  output is the site's own value divided by a colour factor from its
+  neighbours. But where that factor is small, B takes an additive value
+  built from neighbours instead.
+- **A gain-only version failed.** It faded those sites to a neutral gain
+  (`moire/edge_gain.py`) and lost badly on coloured detail: zone plate 16.9
+  dB against B's 26.7, coloured text 11.5 against 24.2, facade 16.3 against
+  26.2. With B's own fallback switched off, B collapses the same way (zone
+  plate 8.4 dB). Any gain-only fallback has to assume a colour, and grey is
+  only right on neutral scenes, where it wins (33.2 against 24.7).
+- **So the port keeps B's fallback,** as a second named exception in
+  `docs/design.md`.
+- **It matches the Python.** The Rust output equals B's to 6e-7 on three
+  real crops (`tests/test_rust_edge_parity.py`, from dumps that
+  `dump_cfa` writes).
+- **Cost:** about 4.5 s and 2 GB per 26MP file, against 1.1 s and 0.7 GB
+  for pixel-local.
+
 ## Recommendation and next experiment
 
 1. **Drop the window-switching hybrid.** Tested above, it tunes back into
@@ -390,8 +413,9 @@ to 1.3%, which is why the benchmark uses the grid of the error instead.
 3. **Keep D's noise model and log domain.** Feed its per-site trust into B's
    final step in place of the fixed `RATIO_TRUST` fade. That's the part of
    the wildcard that clearly worked: no black dots.
-4. **Then port the winner to Rust as an experimental mode.** It must beat
-   bilinear on real files by eye, not just pixel-local.
+4. **Then port the winner to Rust as an experimental mode.** Done: B is
+   `--mode pixel-edge` (above). It must still beat bilinear on real files by
+   eye, not just pixel-local.
 5. **Keep S as a research direction, not a mode.** It proves that a single
    frame holds measurements a local method can't use, and that they can be
    used without inventing detail. Before any port it needs a faster matcher

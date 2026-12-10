@@ -7,10 +7,13 @@
 //!
 //! Every output value comes only from the photosites of its own pixel
 //! ([`Mode::Pixel`]) or its own CFA-aligned 2×2 block ([`Mode::Merge4`]).
-//! [`Mode::PixelLocal`] is the one exception: each photosite is scaled by a
+//! [`Mode::PixelLocal`] is the first exception: each photosite is scaled by a
 //! gain smoothed from its neighbourhood, but its detail is still its own.
-//! Nothing is interpolated between neighbours, and there is no gamma, sharpening,
-//! noise reduction or tone curve: the output stays a linear raw file.
+//! [`Mode::PixelEdge`], experimental, is the second: its gains follow hue
+//! edges, and at the few sites whose own channel is too weak to trust, the
+//! value itself is built from the neighbourhood. Otherwise nothing is
+//! interpolated between neighbours, and there is no gamma, sharpening, noise
+//! reduction or tone curve: the output stays a linear raw file.
 
 pub mod cfa;
 mod decode;
@@ -43,6 +46,12 @@ pub enum Mode {
     /// The only mode that looks at neighbouring photosites: they set the
     /// gains, never a pixel's detail. See [`mono::pixel_local`].
     PixelLocal,
+    /// Experimental. One grey pixel per photosite, each divided by a colour
+    /// estimated from its neighbours that stays sharp at hue edges, so
+    /// coloured detail and colour boundaries leave no grid either. Where a
+    /// site's own channel is too weak to trust, its value is built from the
+    /// neighbourhood. See [`mono::pixel_edge`].
+    PixelEdge,
 }
 
 impl Mode {
@@ -52,6 +61,7 @@ impl Mode {
             Mode::Merge4 => "merge4",
             Mode::Pixel => "pixel",
             Mode::PixelLocal => "pixel-local",
+            Mode::PixelEdge => "pixel-edge",
         }
     }
 }
@@ -281,6 +291,7 @@ pub fn convert(input: &[u8], opts: &Options) -> Result<Converted, Error> {
         Mode::Merge4 => mono::merge4(&cfa, opts.weights),
         Mode::Pixel => mono::pixel(&cfa, opts.weights),
         Mode::PixelLocal => mono::pixel_local(&cfa, opts.weights),
+        Mode::PixelEdge => mono::pixel_edge(&cfa, opts.weights),
     };
     let (dng, encode_warnings) = encode::encode(&mono, &meta, opts.mode, opts.compression)?;
     warnings.extend(encode_warnings);

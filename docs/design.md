@@ -29,6 +29,9 @@ Goals
   - **Pixel with local gains** (added later, see
     [below](#pixel-with-local-gains)): full 26MP with no filter grid. The
     one mode that looks at neighbouring photosites.
+  - **Pixel with edge-aware colour** (experimental, added Dec 9, 2026, see
+    [below](#pixel-with-edge-aware-colour-experimental)): like pixel with
+    local gains, but the colour follows hue edges.
 - An optional red-filter setting that imitates the Monochrome's built-in red
   filter.
 - Output is a linear monochrome DNG that opens in the user's raw editor.
@@ -46,9 +49,11 @@ Non-goals (v1)
 Anti-goals (failure even if it runs)
 
 - Any interpolation between neighbouring photosites. That is demosaicing by
-  another name. The pixel-with-local-gains mode is the one deliberate
-  exception, opted into by name: neighbours set a smooth gain for each
-  photosite, but never its value or detail.
+  another name. Two modes are deliberate exceptions, each opted into by
+  name. In pixel with local gains, neighbours set a smooth gain for each
+  photosite, but never its value or detail. In pixel with edge-aware colour
+  (experimental) they set a sharper gain, and at the few sites whose own
+  channel is too weak to trust they set the value itself.
 - Baked-in processing: gamma, sharpening, noise reduction or tone curves.
   The output must stay a raw, linear file.
 - Modifying or overwriting the original DNGs.
@@ -272,6 +277,57 @@ By eye it is sharper than merge 4: the number plate in R0000508 reads
 clearly, while merge 4 blurs one digit. A conversion takes about 1.1 s per
 file on the release build.
 
+### Pixel with edge-aware colour (experimental)
+
+Added Dec 9, 2026, from the moiré experiment
+(`experiments/moire/REPORT.md`, method B). Pixel with local gains assumes
+colour changes slowly: its gains are smoothed over about 4 photosites, so
+at a colour boundary or in fine coloured detail they are wrong, and the
+grid comes back there. This mode estimates the colour at every photosite
+with a field that stays sharp at hue edges.
+
+1. White-balance every photosite: `u = g_c·v`, so greys read the same on
+   every colour.
+2. Demodulate. Every photosite obeys `u = L + C1·s1 + C2·s2`, luminance plus
+   two colour carriers that flip sign with the Bayer grid. Multiplying by a
+   carrier and low-passing brings each colour signal to baseband. As
+   *ratios* to luminance, `c = LP(u·s) / LP(u)`, they stay constant under
+   constant hue however the brightness varies.
+3. Diffuse the ratios (Perona–Malik, 5 steps): freely where hue is
+   constant, hardly at all across a hue edge. The conductance comes from
+   the hue gradient of a first, wider estimate, scaled by its median over
+   the frame.
+4. Each photosite's luminance is its own value divided by its colour
+   factor, `L = u / (1 + c1·s1 + c2·s2)`, then weighted to grey as merge 4
+   weighs colours.
+5. **The exception.** Where that colour factor is small (a blue photosite
+   under a red light), dividing by it would amplify noise or a wrong
+   estimate, so the site's luminance fades to an additive estimate built
+   from the neighbourhood, `u − C1·s1 − C2·s2`. This is the one place any
+   mode lets neighbours set a value.
+6. Blocks with a clipped photosite take merge 4's value, as in pixel with
+   local gains.
+
+Why the exception is needed: a version that kept the rule, fading those
+sites to a neutral gain instead, lost 10 dB on coloured detail in the
+experiment (colour zone plate 16.9 dB against 26.7). Any gain-only fallback
+has to assume a colour, and grey is badly wrong there. The sites are few,
+but they are where the colour estimate fails.
+
+In the experiment's synthetic benchmark this mode gains 1.7 dB over pixel
+with local gains, with 12 times less invented detail, and wins clearly at
+colour edges and on coloured text. It loses to pixel with local gains on
+fine detail of constant colour (zone plate, neutral detail), where the wide
+window is right, and plain bilinear demosaicing is close behind it overall.
+On real crops it is as sharp as pixel with local gains, without the dot
+pattern around bright lights or black dots in dark colours. It matches the
+Python prototype to 6e-7 (`experiments/moire/tests/test_rust_edge_parity.py`).
+
+Cost: about 4.5 s and 2 GB of memory per 26MP file on the release build,
+against 1.1 s and 0.7 GB for pixel with local gains. It stays experimental
+until it has been judged by eye against pixel with local gains on many more
+real files.
+
 ### Write the DNG
 
 - Values: 16-bit with a small fixed offset, and BlackLevel set to that
@@ -310,7 +366,7 @@ exits non-zero if any file failed.
 
     grmono [OPTIONS] <INPUT>...
 
-      --mode <merge4|pixel|pixel-local>
+      --mode <merge4|pixel|pixel-local|pixel-edge>
                                 conversion mode            [default: merge4]
       --filter <none|red>       filter emulation preset    [default: none]
       --weights <R,G,B>         custom channel weights (overrides --filter)

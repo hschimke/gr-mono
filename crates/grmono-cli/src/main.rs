@@ -34,7 +34,9 @@ struct Cli {
     /// Conversion mode: merge4 = one pixel per 2×2 block (clean, quarter
     /// size); pixel = one pixel per photosite (full size, filter grid on
     /// saturated colours); pixel-local = one pixel per photosite with
-    /// local gains (full size, no grid; neighbours set each site's gain).
+    /// local gains (full size, no grid; neighbours set each site's gain);
+    /// pixel-edge = experimental, like pixel-local but its colour follows
+    /// hue edges, and weak sites take a value from their neighbours.
     #[arg(long, value_enum, default_value_t = ModeArg::Merge4)]
     mode: ModeArg,
 
@@ -66,6 +68,7 @@ enum ModeArg {
     Merge4,
     Pixel,
     PixelLocal,
+    PixelEdge,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -106,6 +109,7 @@ impl Plan {
             ModeArg::Merge4 => Mode::Merge4,
             ModeArg::Pixel => Mode::Pixel,
             ModeArg::PixelLocal => Mode::PixelLocal,
+            ModeArg::PixelEdge => Mode::PixelEdge,
         };
         let filter = match cli.filter {
             FilterArg::None => Filter::None,
@@ -351,6 +355,10 @@ mod tests {
         assert_eq!(
             name(&["--mode", "pixel-local", "--filter", "red"]),
             Path::new("/photos/R0001234_mono-pixel-local-red.dng")
+        );
+        assert_eq!(
+            name(&["--mode", "pixel-edge"]),
+            Path::new("/photos/R0001234_mono-pixel-edge.dng")
         );
         assert_eq!(
             name(&["--filter", "red"]),

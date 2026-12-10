@@ -21,7 +21,7 @@ grmono ~/Pictures/GR/2026-12-05/
 ```
 grmono [OPTIONS] <INPUT>...
 
-  --mode <merge4|pixel|pixel-local>
+  --mode <merge4|pixel|pixel-local|pixel-edge>
                             conversion mode            [default: merge4]
   --filter <none|red>       filter emulation preset    [default: none]
   --weights <R,G,B>         custom channel weights (overrides --filter)
@@ -35,9 +35,14 @@ grmono [OPTIONS] <INPUT>...
   saturated colours.
 - **pixel-local**: one pixel per photosite, each scaled by a gain that
   varies slowly across the frame. Full 26MP, no grid, and the same tones as
-  merge 4. It is the one mode that looks at neighbouring photosites, which
-  only set the gains: see the
+  merge 4. It looks at neighbouring photosites, which only set the gains: see the
   [design](docs/design.md#pixel-with-local-gains).
+- **pixel-edge** (experimental): like pixel-local, but the colour follows
+  hue edges, so colour boundaries and coloured detail leave no grid either.
+  Where a photosite's own channel is too weak to trust, its value is built
+  from its neighbours: the one mode that does that. About 4 times slower
+  than pixel-local and needs about 2 GB of memory per file. See the
+  [design](docs/design.md#pixel-with-edge-aware-colour-experimental).
 
 `--compress` stores the pixels with lossless JPEG, as the camera does. Files
 come out at about 68% of the size in merge 4 and 65–71% in the full-size
