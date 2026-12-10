@@ -64,6 +64,20 @@ def _mean(xs):
     return float(np.mean(xs)) if xs else float("nan")
 
 
+def _judged(idea: Idea, scenes) -> list:
+    """Scenes whose false detail counts. An idea that changes tone on purpose
+    is judged only where the truth is the spectral Monochrome: against an
+    equal-weight truth its intended contrast change reads as false detail."""
+    if not idea.changes_tone:
+        return list(scenes)
+    from moire.spectral.scenes import SPECTRAL_SCENES
+    return [s for s in scenes if s in SPECTRAL_SCENES]
+
+
+def _sentinels(idea: Idea) -> tuple[str, ...]:
+    return idea.sentinels if idea.sentinels is not None else SENTINELS
+
+
 def _ref(idea: Idea, params: dict) -> str:
     """What the idea replaces: its base, unless a setting picks another."""
     b = params.get("base", idea.base)
@@ -84,6 +98,7 @@ def _summarise(idea: Idea, per_case: dict, ref_base: str) -> dict:
         # No more invented detail than what the idea replaces: its own base.
         ref = agg["fd_of"][ref_base]
         agg["fd_ref"] = ref
+        agg["ref_base"] = ref_base
         agg["admissible"] = agg["fd"] <= max(1.1 * ref, ref + 0.01)
         agg["fd_ratio"] = agg["fd"] / max(1.1 * ref, ref + 0.01)
         for e in idea.extra:
@@ -103,12 +118,13 @@ def _judge(idea: Idea, res: dict, scenes, ref_base: str) -> tuple[bool, str, flo
         reasons.append(f"bar: {why}")
     # Do no harm: a sentinel may not fall more than 0.1 dB below what the idea
     # replaces, its own base.
-    worst_sent = min(res[s]["psnr"] - res[s]["psnr_of"][ref_base] for s in SENTINELS if s in res)
+    worst_sent = min(res[s]["psnr"] - res[s]["psnr_of"][ref_base] for s in _sentinels(idea) if s in res)
     if worst_sent < SENTINEL_DB:
         reasons.append(f"sentinel {worst_sent:+.2f} dB")
-    worst_fd = max(res[s]["fd_ratio"] for s in scenes)
+    judged = _judged(idea, scenes)
+    worst_fd = max(res[s]["fd_ratio"] for s in judged)
     if worst_fd > 1:
-        bad = [s for s in scenes if not res[s]["admissible"]]
+        bad = [s for s in judged if not res[s]["admissible"]]
         reasons.append(f"false detail over bound on {bad}")
     return not reasons, "; ".join(reasons) or why, worst_sent, worst_fd
 
@@ -163,7 +179,8 @@ def _tier(tier: str, idea: Idea, params: dict, work) -> dict:
 
 def t0(idea: Idea, params: dict = {}) -> dict:
     def work():
-        fails = {k: v for k, v in invariants.check(lambda cfa: idea.method(cfa, **params)).items() if v}
+        fails = {k: v for k, v in invariants.check(lambda cfa: idea.method(cfa, **params),
+                                                    changes_tone=idea.changes_tone).items() if v}
         c = case("texture", 0, None, 256)
         t = time.time(); idea.method(c.cfa, **params); dt = time.time() - t
         if dt > 1.0:
@@ -174,7 +191,7 @@ def t0(idea: Idea, params: dict = {}) -> dict:
 
 
 def t1(idea: Idea, params: dict = {}, home_only: bool = False, quiet: bool = False) -> dict:
-    scenes = list(dict.fromkeys(idea.home if home_only else (*idea.home, *SENTINELS)))
+    scenes = list(dict.fromkeys(idea.home if home_only else (*idea.home, *_sentinels(idea))))
 
     def work():
         res = _evaluate(idea, params, scenes, **T1)

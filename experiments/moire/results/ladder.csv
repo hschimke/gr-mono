@@ -9,3 +9,19 @@
 2026-12-10T11:11:29,mononoise,t1,"{""win"": 1.0, ""base"": ""rust_pixel_edge""}",0,"bar: iso 400: noise err 0.397 vs base 0.225, psnr 36.94 vs 31.95; sentinel -9.14 dB",-9.136,0.241,0.3
 2026-12-10T11:12:19,mononoise,t1,"{""win"": 2.0, ""base"": ""rust_pixel_edge""}",0,"bar: iso 400: noise err 0.567 vs base 0.225, psnr 38.12 vs 31.95; sentinel -9.24 dB",-9.241,0.237,2.3
 2026-12-10T11:12:42,mononoise,t1,"{""win"": 2.0, ""base"": ""rust_pixel_edge""}",0,"bar: iso 400: noise err 0.567 vs base 0.225, psnr 38.12 vs 31.95; sentinel -4.17 dB",-4.170,0.287,0.3
+2026-12-10T11:17:33,spectral,t0,{},0,"{""flat_colour_borders"": ""max error 2.05e-01""}",nan,nan,0.5
+2026-12-10T11:18:09,spectral,t0,{},1,"ok, 0.06 s per 256²",nan,nan,0.5
+2026-12-10T11:18:49,spectral,t1-home,"{""sigma"": 1.5, ""base"": ""rust_pixel_local""}",0,saturated tone 0.1484 vs best base 0.2110; neutral 0.0531 vs 0.0310,0.000,0.000,0.2
+2026-12-10T11:18:50,spectral,t1-home,"{""sigma"": 3.0, ""base"": ""rust_pixel_local""}",0,saturated tone 0.1685 vs best base 0.2110; neutral 0.0620 vs 0.0310,0.000,0.000,0.1
+2026-12-10T11:18:50,spectral,t1-home,"{""sigma"": 1.5, ""base"": ""rust_pixel_edge""}",0,saturated tone 0.1431 vs best base 0.2110; neutral 0.0427 vs 0.0310,0.000,0.000,0.1
+2026-12-10T11:18:50,spectral,t1-home,"{""sigma"": 3.0, ""base"": ""rust_pixel_edge""}",0,saturated tone 0.1637 vs best base 0.2110; neutral 0.0526 vs 0.0310,0.000,0.000,0.1
+2026-12-10T11:18:51,spectral,t1,"{""sigma"": 1.5, ""base"": ""rust_pixel_edge""}",0,bar: saturated tone 0.1431 vs best base 0.2110; neutral 0.0427 vs 0.0310,5.289,0.945,1.8
+2026-12-10T11:18:52,spectral,t1,"{""sigma"": 3.0, ""base"": ""rust_pixel_edge""}",0,bar: saturated tone 0.1637 vs best base 0.2110; neutral 0.0526 vs 0.0310,7.237,0.924,0.3
+2026-12-10T11:18:52,spectral,t1,"{""sigma"": 0.75, ""base"": ""rust_pixel_edge""}",0,bar: saturated tone 0.1361 vs best base 0.2110; neutral 0.0413 vs 0.0310,4.492,0.987,0.3
+2026-12-10T11:19:24,spectral,t0,"{""sigma"": 0.75, ""base"": ""rust_pixel_edge""}",1,"ok, 0.06 s per 256²",nan,nan,0.2
+2026-12-10T11:19:25,spectral,t1,"{""sigma"": 0.75, ""base"": ""rust_pixel_edge""}",0,bar: saturated tone 0.1425 vs best base 0.2110; neutral 0.0375 vs 0.0310,4.709,0.971,0.3
+2026-12-10T11:19:51,spectral,t1,"{""sigma"": 0.75, ""base"": ""rust_pixel_edge""}",1,saturated tone 0.1425 vs best base 0.2110; neutral 0.0375 vs 0.0368,4.709,0.971,0.3
+2026-12-10T11:22:39,spectral,t2,"{""sigma"": 0.75, ""base"": ""rust_pixel_edge""}",0,"false detail over bound on ['colour_edges', 'red_light', 'texture', 'bricks', 'hue_repeat']",4.360,1.589,149.7
+2026-12-10T11:22:40,palette,t0,{},0,"{""phase_invariance"": ""Not equal to tolerance rtol=1e-07, atol=1e-06""}",nan,nan,0.4
+2026-12-10T11:23:53,spectral,t0,"{""sigma"": 0.75, ""base"": ""rust_pixel_edge""}",1,"ok, 0.06 s per 256²",nan,nan,0.2
+2026-12-10T11:23:56,spectral,t1,"{""sigma"": 0.75, ""base"": ""rust_pixel_edge""}",0,bar: saturated tone 0.1431 vs best base 0.2110; neutral 0.0378 vs 0.0368,4.902,0.926,1.9

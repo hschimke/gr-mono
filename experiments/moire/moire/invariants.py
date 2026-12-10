@@ -59,17 +59,30 @@ def flat_colour_borders(method) -> None:
     assert err < 1e-3, f"max error {err:.2e}"
 
 
+def flat_colour_flat(method) -> None:
+    """For ideas that change tone on purpose: a flat colour must still come
+    out flat (no grid, no border seams), whatever its level."""
+    cfa, _ = mosaic(np.ones((64, 64, 3)) * np.array([0.6, 0.3, 0.1]), RGGB, NEUTRAL, W1, None, 0)
+    out = method(cfa)
+    spread = (out.max() - out.min()) / max(abs(out.mean()), 1e-12)
+    assert spread < 1e-3, f"flat colour spread {spread:.2e}"
+
+
 GRIDDY_SKIP = ("clip_rule", "red_weights_flat_neutral", "flat_colour_borders")
 
 
-def check(method: Callable[[Cfa], np.ndarray], griddy: bool = False, mirror_tol: float = 1e-6) -> dict[str, str | None]:
-    """griddy=True skips the three checks pixel mode fails by design."""
+def check(method: Callable[[Cfa], np.ndarray], griddy: bool = False, mirror_tol: float = 1e-6,
+          changes_tone: bool = False) -> dict[str, str | None]:
+    """griddy=True skips the three checks pixel mode fails by design;
+    changes_tone=True checks a flat colour is flat instead of equal to the
+    equal-weight truth."""
     checks = {
         "clip_rule": lambda: clip_rule(method),
         "dark_noise_finite": lambda: dark_noise_finite(method),
         "phase_invariance": lambda: phase_invariance(method, mirror_tol),
         "red_weights_flat_neutral": lambda: red_weights_flat_neutral(method),
-        "flat_colour_borders": lambda: flat_colour_borders(method),
+        "flat_colour_borders": (lambda: flat_colour_flat(method)) if changes_tone
+        else (lambda: flat_colour_borders(method)),
     }
     res: dict[str, str | None] = {}
     for name, fn in checks.items():

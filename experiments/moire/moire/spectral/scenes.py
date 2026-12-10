@@ -95,3 +95,5 @@ for _n in ("zoneplate_colour", "colour_edges", "red_light"):
     register(f"s_{_n}", _lifted(_n))
 
 SPECTRAL_SENTINELS = ("s_zoneplate_colour", "s_colour_edges", "s_red_light")
+# Scenes whose truth is the spectral Monochrome, not equal-weight R+G+B.
+SPECTRAL_SCENES = ("patch_chart", "grey_ramps", "materials", *SPECTRAL_SENTINELS)
