@@ -68,6 +68,12 @@ def seed_ratios(cfa: Cfa, seed: str):
 
 def diffuse_carriers(cfa: Cfa, seed: str = "A", iters: int | None = None, kappa=None, outer: int | None = None):
     """(C1, C2, L) with edge-aware diffused ratios."""
+    u, cur = diffused_products(cfa, seed, iters, kappa, outer)
+    return from_products(cfa, u, *cur)
+
+
+def diffused_products(cfa: Cfa, seed: str = "A", iters: int | None = None, kappa=None, outer: int | None = None):
+    """u and the diffused products (base, P1, Ph, Pv) whose ratios are the hue."""
     iters = ITERS if iters is None else iters
     outer = OUTER if outer is None else outer
     u = wb_domain(cfa)
@@ -81,7 +87,7 @@ def diffuse_carriers(cfa: Cfa, seed: str = "A", iters: int | None = None, kappa=
         g, kappa = conductance(c1, c2, kappa)
         cur = diffuse(raw, g, iters)
         c1, c2, _ = ratios(*cur)
-    return from_products(cfa, u, *cur)
+    return u, cur
 
 
 def diffusion_method(cfa: Cfa, seed: str = "A") -> np.ndarray:
