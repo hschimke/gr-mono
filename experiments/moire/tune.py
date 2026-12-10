@@ -13,14 +13,17 @@ import numpy as np
 
 from moire import dehum, diffusion, hybrid, variational
 from moire.metrics import false_detail, psnr
-from moire.scenes import NEUTRAL, SCENES, mosaic
+from moire.scenes import NEUTRAL, OLD_SCENES, SCENES, mosaic
 
 RGGB = np.array([[0, 1], [1, 2]])
 OUT = Path(__file__).parent / "results"
 
 
-def cases(seeds, isos, n=256):
-    for name, fn in SCENES.items():
+def cases(seeds, isos, n=256, scenes=OLD_SCENES):
+    # B, C, D and H were tuned on the original six scenes; the repetitive and
+    # adversarial ones came later and must not leak into their sweeps.
+    for name in scenes:
+        fn = SCENES[name]
         for seed in seeds:
             rgb = fn(seed)
             o = (rgb.shape[0] - n) // 2

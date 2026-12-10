@@ -73,7 +73,7 @@ All of them share one identity, `v = L + C1·s1 + C2·s2` (`moire/cfa.py`), so
 any carrier estimate turns into mono the same way. Five safety tests run
 against every method: clipped highlights, shadow noise, Bayer phase, the red
 filter, and frame borders. All pass except that `pixel` is marked as an
-expected failure on three of them, as designed. 137 tests in all, with S's.
+expected failure on three of them, as designed. 138 tests in all, with S's.
 
 ## Synthetic benchmark
 
@@ -298,6 +298,11 @@ Targets, set in the design before the build, against B:
   better than S. Both keep constant-hue detail that B smooths, and S only
   gains where it finds copies. S is also level with B, not better, on the
   original six, which have no repeats, and 0.3 dB worse on the zone plate.
+- **It doesn't clean shadows.** The design hoped copies would average away
+  noise in dark flat areas at gain 400 and 4000. They can't: a patch needs
+  structure 4× its noise to be matched at all, which is what stops S from
+  cloning grain into texture. On flat frames S matches nothing and returns
+  B exactly. That goal was given up for that safety.
 
 ## Real GR IV crops
 

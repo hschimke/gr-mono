@@ -21,3 +21,11 @@ def test_selection_prefers_admissible_rows(tmp_path):
         assert (fuse.MATCH_SCALE, fuse.COVER_HALF) == (1.5, 0.1)
     finally:
         fuse.MATCH_SCALE, fuse.COVER_HALF = old
+
+
+def test_older_tuning_sees_only_the_original_scenes():
+    # B, C, D and H were tuned on the original six; re-running their sweeps
+    # must not reach the repetitive scenes, nor the held-out adversarial ones.
+    import tune
+    from moire.scenes import OLD_SCENES
+    assert {name for name, *_ in tune.cases((0,), (None,), n=16)} == set(OLD_SCENES)

@@ -51,7 +51,17 @@ def test_hue_repeat_not_fused_across_hues():
     assert np.abs(hue(out) - hue(truth))[16:-16, 80:-16].mean() < 0.02
 
 
-def test_clipped_copies_contribute_nothing():
-    rgb = _periodic_rgb(); clip = np.zeros((128, 128), bool); clip[:, :40] = True
-    _, (a, _) = _run(rgb); _, (b, _) = _run(rgb, clip)
-    assert np.abs(a - b)[16:-16, 70:-16].mean() < 0.01  # far from the clipped strip, nothing changes
+def test_clipped_samples_are_not_fused_as_data():
+    # A clipped strip holds wrong values (twice the brightest photosite).
+    # Copies from it land next to the strip; with the clip mask honoured they
+    # add nothing. Sites there then average fewer copies, which moves them by
+    # ~0.01; letting the corrupt values in would move them by ~1. Matches and
+    # guide are shared, so only fusion is tested.
+    rgb = _periodic_rgb()
+    cfa, _ = mosaic(rgb, RGGB, NEUTRAL, W1, None, 0)
+    g = guide_rgb(cfa); nv = np.full(cfa.v.shape, 1e-6)
+    m = find_matches(*match_guide(g, nv))
+    clean, _ = fuse(cfa, m, g, nv)
+    cfa.v[:, :40] = cfa.v.max() * 2; cfa.clipped[:, :40] = True
+    hit, _ = fuse(cfa, m, g, nv)
+    assert np.abs(hit - clean)[16:-16, 40:86].max() < 0.05
