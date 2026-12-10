@@ -12,7 +12,19 @@ from pathlib import Path
 
 RESULTS = Path(__file__).parent / "results"
 # Ladder idea -> the gate that let it through, when the names differ.
-GATE_OF = {"spectral": "spectral_tone"}
+GATE_OF = {
+    "spectral": "spectral_tone",
+    "hdr_clip": "9a_hdr_clip",
+    "diffraction": "9b_diffraction",
+    "photon": "1_photon",
+    "kspace": "2_kspace",
+    "selfboot": "3_selfboot",
+    "fisherrao": "4_fisherrao",
+    "hankel": "5_hankel",
+    "isophote": "6_isophote",
+    "mdl": "7_mdl",
+    "uot": "8_uot",
+}
 
 
 def _rows(path: Path) -> list[list[str]]:

@@ -68,16 +68,47 @@ def flat_colour_flat(method) -> None:
     assert spread < 1e-3, f"flat colour spread {spread:.2e}"
 
 
+def hdr_clip_rule(method) -> None:
+    """For ideas that recover partially clipped highlights:
+    - fully clipped blocks (all 3 channels clipped) stay >= 0.999 and flat;
+    - partially clipped flat neutral blocks stay finite and grid-free;
+    - a neutral ramp crossing first-channel clip stays non-decreasing."""
+    # Fully clipped neutral (3x NEUTRAL clips R, G and B)
+    full = np.ones((48, 48, 3)) * 3.0 * NEUTRAL
+    cfa_f, _ = mosaic(full, RGGB, NEUTRAL, W1, None, 0)
+    out_f = method(cfa_f)[8:-8, 8:-8]
+    assert np.isfinite(out_f).all(), "non-finite on full clip"
+    assert float(out_f.min()) >= 0.99, f"full clip min {out_f.min():.4f}"
+    assert float(out_f.max() - out_f.min()) < 1e-2, f"full clip spread {out_f.max() - out_f.min():.4f}"
+
+    # Partially clipped flat neutral (1.2x NEUTRAL clips G only; R, B linear)
+    part = np.ones((64, 64, 3)) * 1.2 * NEUTRAL
+    cfa_p, _ = mosaic(part, RGGB, NEUTRAL, W1, None, 0)
+    out_p = method(cfa_p)[8:-8, 8:-8]
+    assert np.isfinite(out_p).all(), "non-finite on partial clip"
+    spread = float((out_p.max() - out_p.min()) / max(abs(float(out_p.mean())), 1e-12))
+    assert spread < 0.01, f"partial clip spread {spread:.4f}"
+
+    # Monotonic neutral ramp 0.8..1.35 across x (averaged over interior rows)
+    xx = np.linspace(0.8, 1.35, 64)
+    ramp = np.broadcast_to(xx[None, :, None] * NEUTRAL, (48, 64, 3)).copy()
+    cfa_r, _ = mosaic(ramp, RGGB, NEUTRAL, W1, None, 0)
+    prof = method(cfa_r)[12:-12, 8:-8].mean(axis=0)
+    # 2-pixel block averages must not drop significantly as irradiance increases
+    blk = prof.reshape(-1, 2).mean(axis=1)
+    assert float(np.min(np.diff(blk))) > -0.02, f"non-monotonic ramp min diff {np.min(np.diff(blk)):.4f}"
+
+
 GRIDDY_SKIP = ("clip_rule", "red_weights_flat_neutral", "flat_colour_borders")
 
 
 def check(method: Callable[[Cfa], np.ndarray], griddy: bool = False, mirror_tol: float = 1e-6,
-          changes_tone: bool = False) -> dict[str, str | None]:
+          changes_tone: bool = False, hdr_clip: bool = False) -> dict[str, str | None]:
     """griddy=True skips the three checks pixel mode fails by design;
     changes_tone=True checks a flat colour is flat instead of equal to the
-    equal-weight truth."""
+    equal-weight truth; hdr_clip=True uses hdr_clip_rule for clip_rule."""
     checks = {
-        "clip_rule": lambda: clip_rule(method),
+        "clip_rule": (lambda: hdr_clip_rule(method)) if hdr_clip else (lambda: clip_rule(method)),
         "dark_noise_finite": lambda: dark_noise_finite(method),
         "phase_invariance": lambda: phase_invariance(method, mirror_tol),
         "red_weights_flat_neutral": lambda: red_weights_flat_neutral(method),

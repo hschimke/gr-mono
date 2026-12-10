@@ -246,6 +246,30 @@ def hue_repeat(seed: int) -> np.ndarray:
     return _down(_cam(lum[..., None] * col))
 
 
+def clipped_highlights(seed: int) -> np.ndarray:
+    """Highlights that clip 1 or 2 channels while leaving companion channels
+    unclipped: bright neutral sky gradient (top half, G clips while R/B stay
+    linear) plus saturated red/amber lights (bottom half, R clips ahead of G/B)."""
+    y, x = _grid()
+    rng = np.random.default_rng(seed)
+    cy = cx = N / 2
+    # Top half: smooth neutral sky + subtle cloud texture, 0.7..1.45 * NEUTRAL
+    ramp = 0.7 + 0.75 * np.clip((x - (cx - 60)) / 120.0, 0.0, 1.0)
+    cloud = 0.08 * np.sin(2 * np.pi * x / 17.0 + seed) * np.cos(2 * np.pi * y / 13.0)
+    sky = np.maximum(ramp + cloud, 0.1)[..., None] * np.ones(3)
+    # Bottom half: dark background with warm/red lights placed near centre so 128^2 hits them
+    night = np.full((N * SS, N * SS, 3), 0.04)
+    for k in range(4):
+        ly = cy + rng.uniform(12, 54)
+        lx = cx + rng.uniform(-48, 48)
+        d = np.hypot(y - ly, x - lx)
+        glow = 1.6 * np.exp(-d / 8.0) + 1.4 * np.exp(-(d / 3.0) ** 2)
+        col = np.array([1.0, rng.uniform(0.18, 0.45), rng.uniform(0.05, 0.2)])
+        night += glow[..., None] * col
+    img = np.where((y < cy)[..., None], sky, night)
+    return _down(_cam(img))
+
+
 SCENES: dict[str, Callable[[int], np.ndarray]] = {
     "zoneplate_colour": zoneplate_colour,
     "text_on_colour": text_on_colour,

@@ -22,6 +22,7 @@ class Idea:
     real_bar: Callable[[dict], tuple[bool, str]] | None = None
     sentinels: tuple[str, ...] | None = None   # None: the ladder's default set
     changes_tone: bool = False                 # T0 checks flat colour is flat, not equal-weight
+    hdr_clip: bool = False                     # T0 checks hdr_clip_rule instead of merge4 clip_rule
 
 
 REGISTRY: dict[str, Idea] = {}

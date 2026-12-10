@@ -36,19 +36,22 @@ def _clamp(a):
 def _extra(name: str, out, c) -> float:
     metric, _, mask = name.partition(":")
     fn = getattr(metrics, metric)
+    t = _clamp(c.truth) if c.clamp else c.truth
     if metric == "noise_curve_error":
-        return fn(out, _clamp(c.truth), c.mono_noisy) if c.mono_noisy is not None else float("nan")
+        return fn(out, t, c.mono_noisy) if c.mono_noisy is not None else float("nan")
     if mask:
         m = c.masks.get(mask)
-        return fn(out, _clamp(c.truth), m) if m is not None else float("nan")
-    return fn(out, _clamp(c.truth))
+        return fn(out, t, m) if m is not None else float("nan")
+    return fn(out, t)
 
 
 def score_case(idea: Idea, params: dict, name: str, seed: int, iso, n: int) -> dict:
     c = case(name, seed, iso, n)
-    out = _clamp(idea.method(c.cfa, **params))
-    t = _clamp(c.truth)
-    bases = {b: _clamp(baseline(b, name, seed, iso, n)) for b in BASELINES}
+    raw_out = idea.method(c.cfa, **params)
+    out = _clamp(raw_out) if c.clamp else raw_out
+    t = _clamp(c.truth) if c.clamp else c.truth
+    bases = {b: (_clamp(baseline(b, name, seed, iso, n)) if c.clamp else baseline(b, name, seed, iso, n))
+             for b in BASELINES}
     psnr_of = {b: metrics.psnr(o, t) for b, o in bases.items()}
     fd_of = {b: metrics.false_detail(o, t) for b, o in bases.items()}
     r = {"psnr": metrics.psnr(out, t), "fd": metrics.false_detail(out, t),
@@ -180,7 +183,8 @@ def _tier(tier: str, idea: Idea, params: dict, work) -> dict:
 def t0(idea: Idea, params: dict = {}) -> dict:
     def work():
         fails = {k: v for k, v in invariants.check(lambda cfa: idea.method(cfa, **params),
-                                                    changes_tone=idea.changes_tone).items() if v}
+                                                    changes_tone=idea.changes_tone,
+                                                    hdr_clip=idea.hdr_clip).items() if v}
         c = case("texture", 0, None, 256)
         t = time.time(); idea.method(c.cfa, **params); dt = time.time() - t
         if dt > 1.0:

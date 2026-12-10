@@ -561,6 +561,79 @@ not written.
 - **Idea 8 in a mode.** It bakes in noise reduction and grain, so it would
   need a third named exception in `docs/design.md`.
 
+## Nine new paradigms (Dec 10, round 2)
+
+Ten premise gates covering nine new paradigms (`#9` split into `9a_hdr_clip`
+and `9b_diffraction`), from
+`docs/superpowers/specs/2026-12-10-nine-paradigms-mono-design.md` on branch
+`new-paradigms-v2`. All 10 gates ran in ~28 s total; six were killed at gate
+and skipped implementation, while four (`9a_hdr_clip`, `1_photon`,
+`3_selfboot`, `7_mdl`) climbed the ladder. Three passed T1 and reached T2,
+breaking several standing records in the harness, though **none cleared every
+T2 bar strictly** under the pre-set rules.
+
+| Idea | Verdict | Deciding result | Ladder seconds |
+|---|---|---|---|
+| `9b_diffraction` (EXIF Airy MTF) | killed at gate | stopped-down neutral `B/R` sharpness 1.031 vs threshold 1.10 (17/30 frames at f/5.6, none at f/8+; shifts from 0.924 at f/2.8 to 1.031 at f/5.6) | – |
+| `2_kspace` (steerable parallel tracks) | killed at gate | slit carrier SNR gain 0.524× vs threshold 1.25× (Green-quincunx angle compass nailed 3.18° error, but Gaussian slit leaked DC vs `BINOMIAL3`'s exact zero at π) | – |
+| `4_fisherrao` (sphere $S^2_+$) | killed at gate | saturated chromaticity RMS −7.7% vs Euclidean (`0.0236` vs `0.0219` on `red_light`; needs ≥ +10%) | – |
+| `6_isophote` ($\sigma_2(J) = 0$) | killed at gate | median 95th-pct ratio 0.998× truth vs threshold 2.0× (460,000× on `text_on_colour`, but 0.80× on natural random `texture`) | – |
+| `5_hankel` (block-Hankel ALOHA) | killed at gate (narrow) | `weave` rank-3 energy 0.919 vs threshold 0.95 (`colour_edges` 1.000, `zoneplate` 0.9999, `bricks` 0.996; batched 256² SVD took only 0.130 s) | – |
+| `8_uot` (radius-1 Sinkhorn UOT) | killed at gate | edge-band gain −0.51 dB vs bilinear (needs ≥ +1.0 dB; fast at 0.010 s / 256²) | – |
+| `3_selfboot` (4-phase `merge4` ridge) | parked at T1 | wins on `bricks` (`31.99` vs `28.73` B), `facade` (`25.42` vs `24.67`), and real `4×→2×` crops (`+4.02 dB` over B), but misses home mean (−1.92 dB vs best base) and `zoneplate_colour` (−0.57 to −1.02 dB) | 29.0 |
+| `9a_hdr_clip` (CFA-as-HDR-bracket) | parked at T2 | `+9.21 dB` on `clipped_highlights` `partial_clip` (`24.73` vs `15.52` best base; `+7.34 dB` overall; 0.00 dB regression on all 18 other scenes), missed `fd` by 0.005 (`0.3782` vs `0.3732` bound against Rust's clamped 1.0 roof; still below Python `B`'s `0.3825`) | 161.0 |
+| `1_photon` (Gamma–Poisson thinning) | parked at T2 | beat `rust_pixel_edge` on **17 of 19 scenes** at T2 (`red_light` 49.86 vs bilinear 49.39; `s_red_light` 40.91; `grey_ramps` 78.61 vs 76.90; beat best base on `text_on_colour`, `bricks`, `facade`, `hue_repeat`; 1.5–3.2× lower false detail on all 19/19 scenes), missed `zoneplate_colour` sentinel by −0.33 dB | 99.2 |
+| `7_mdl` (2D LPC compressibility) | parked at T2 | **first method in the repo to break 23 dB on `weave`** (`23.25` vs `bilinear` 22.09 and `rust_pixel_edge` 18.07, `+5.18 dB`), beat `bilinear` on `red_light` (49.69) and `s_red_light` (40.81), cut real streetlamp & plate carrier energy by 42–50%, 2–5× lower false detail; missed `zoneplate_colour` sentinel (−0.135 dB in v0, −1.50 dB in v1 after 128² tuning pushed `step` to 0.2) | 37.5 |
+
+`uv run python verdicts.py` rebuilds the combined Dec 10 + round-2 table from
+`results/gates.csv` and `results/ladder.csv`.
+
+**Key findings from round 2.**
+
+- **A real harness blind spot caught two near-promotions.** Both `1_photon`
+  and `7_mdl` passed T1 cleanly on the 128² centre crops, beat `rust_pixel_edge`
+  across nearly the entire 19-scene T2 suite with 2–5× lower false detail, and
+  then tripped the `zoneplate_colour` sentinel at T2's 256² size. The reason
+  is structural: the 128² centre crop of `zoneplate_colour` only reaches
+  `0.25 cy/px`, so `T1` tuning pushed `sig_boost` down (`4.0 → 1.0`) for
+  `1_photon` and `step` up (`0.1 → 0.2`) for `7_mdl`, over-smoothing the
+  `0.45 cy/px` outer Nyquist rings that first appear at 256². Adding a
+  high-frequency zone-plate ring crop (or running T1 at 256² for `zoneplate_colour`)
+  would let both `1_photon` and `7_mdl` tune honestly against Nyquist detail.
+- **`9a_hdr_clip` solves a real, ubiquitous GR IV issue.** Across the 22 real
+  GR IV samples that have clipped pixels, **58.5%–100%** of clipped blocks
+  (median 100%, e.g. 434,231 of 434,249 blocks in `R0000496` and 15,289 of
+  25,000 in night frame `R0000508`) retain at least one unclipped companion
+  channel. On `clipped_highlights` at T2, `hdr_clip` gained `+9.21 dB` inside
+  partially clipped regions (`0.03 s` / 256²) with zero change on unclipped
+  blocks. Its T2 miss was `0.005` on `fd` against `rust_pixel_edge`'s clamped
+  1.0 roof (while staying below Python `B`'s `0.3825`), though on real night
+  crops its carrier energy inside clipped streetlamp cores rose (`0.455` vs
+  `0.102`), which would need visual inspection before any Rust port.
+- **`1_photon` (0.03 s / 256²) is the cleanest noise-aware upgrade to `B`
+  built so far.** Unlike Idea 8 (which denoised amplified output and lost 8 dB
+  on the zone plate), exact Gamma–Poisson thinning in real electron counts
+  requires zero extra exceptions on clean frames (exact `B` parity when
+  noiseless), cuts false detail by 1.5–3.2× on all 19 scenes, beats `bilinear`
+  on `red_light` and `s_red_light`, and reduces real-crop flat noise by 35–48%.
+- **`7_mdl` (0.06–0.07 s / 256²) broke the `weave` barrier.** Every previous
+  method in this repo (`bilinear`, `B`, `C`, `S_selfburst`) scored under 23 dB
+  on the 1.55-photosite `weave`. Minimising a tile-wise constrained 2D linear
+  predictor residual plus ratio Huber TV hit **23.25 dB** on `weave`, cut real
+  streetlamp carrier energy in half (`0.051` vs `0.102`), and missed T2
+  promotion in v0 by only **0.035 dB** (`−0.135` vs `−0.10`).
+- **Narrow gate kills worth remembering.** `5_hankel` hit `0.996–1.000` rank-3
+  energy on `bricks`, `colour_edges`, and `zoneplate_colour` in just `0.13 s`
+  per 256², missing only on 2D `weave` (`0.919` vs `0.95`, which needs rank
+  4–5); and `2_kspace`'s Green-quincunx compass measured edge orientation to
+  `3.18°` colour-blindly (worth reusing whenever a future method needs a fast
+  chroma-free edge angle).
+
+**Pair sheets.** None rendered (no idea cleared T2 unconditionally).
+
+**Time.** All 10 premise gates ran in ~28 s total; total ladder compute across
+all four survivors (including four full T2 runs) was **326.7 s** (~5.4 min).
+
 ## Reproduce
 
 From the repository root, once per sample:

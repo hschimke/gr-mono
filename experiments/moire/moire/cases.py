@@ -27,6 +27,7 @@ class Case:
     truth: np.ndarray
     masks: dict[str, np.ndarray] = field(default_factory=dict)
     mono_noisy: np.ndarray | None = None
+    clamp: bool = True
 
 
 def noise_seed(seed: int) -> int:
@@ -103,5 +104,27 @@ def baseline(method: str, name: str, seed: int, iso: float | None, n: int) -> np
         return cached(("baseline", method, name, seed, iso, n), lambda: None)
     return cached(("baseline", method, name, seed, iso, n), lambda: _python_baseline(method, case(name, seed, iso, n)))
 
+
+def _clipped_highlights_case(seed: int, iso: float | None, n: int) -> Case:
+    from .scenes import clipped_highlights
+    from .compose import blocks_of
+    rgb = clipped_highlights(seed)
+    o = (rgb.shape[0] - n) // 2
+    sub = rgb[o:o + n, o:o + n]
+    cfa, truth = mosaic(sub, RGGB, NEUTRAL, np.ones(3), iso, noise_seed(seed))
+    # Partially clipped block mask: at least 1 site clipped, at least 1 RGB channel unclipped
+    by, bx = n // 2, n // 2
+    blk_clip = cfa.clipped.reshape(by, 2, bx, 2)
+    any_clip = blk_clip.any(axis=(1, 3))
+    r_c = blk_clip[:, 0, :, 0]
+    g_c = blk_clip[:, 0, :, 1] & blk_clip[:, 1, :, 0]
+    b_c = blk_clip[:, 1, :, 1]
+    all_ch = r_c & g_c & b_c
+    part_blk = any_clip & (~all_ch)
+    partial_mask = np.repeat(np.repeat(part_blk, 2, axis=0), 2, axis=1)
+    return Case(cfa, truth, masks={"partial_clip": partial_mask}, clamp=False)
+
+
+register("clipped_highlights", _clipped_highlights_case, t1=False)
 
 from .spectral import scenes as _spectral_scenes  # noqa: E402,F401  (registers spectral cases)
