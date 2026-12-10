@@ -67,3 +67,12 @@ def load_dump(dir: Path, stem: str, weights=(1.0, 1.0, 1.0)) -> Cfa:
 
 def rust_pixel_local(dir: Path, stem: str) -> np.ndarray:
     return np.load(Path(dir) / f"{stem}_pl.npy").astype(np.float64)
+
+
+def load_blocks(path: Path) -> tuple[np.ndarray, np.ndarray, dict]:
+    """A `dump_cfa --blocks` file: (planes (4, by, bx) float32 in pattern
+    order, clipped (by, bx) bool, the json metadata)."""
+    path = Path(path)
+    a = np.load(path)
+    meta = json.loads(path.with_name(path.name.removesuffix("_blocks.npy") + ".json").read_text())
+    return a[:4].astype(np.float32), a[4] > 0.5, meta
