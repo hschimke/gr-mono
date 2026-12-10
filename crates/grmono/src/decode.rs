@@ -1,7 +1,7 @@
 //! DNG bytes to a [`CfaImage`] plus the metadata the encoder carries over.
 //!
 //! Tags are always read here, from this crate's own TIFF parser, so every
-//! value the design needs is available: BlackLevel per 2×2 position,
+//! value the design needs is available: BlackLevel per pattern position,
 //! AsShotNeutral, opcode lists, Orientation. Pixel data is decoded natively
 //! when it is uncompressed. Otherwise rawler decodes it, if the `rawler`
 //! feature is on.
@@ -15,7 +15,7 @@
 
 use crate::encode::SourceMeta;
 use crate::tiff::{tag, Entry, Ifd, Tiff};
-use crate::{CfaImage, Color, Error, Warning};
+use crate::{CfaImage, CfaPattern, Color, Error, Warning};
 
 pub(crate) struct Decoded {
     pub cfa: CfaImage,
@@ -59,7 +59,7 @@ pub(crate) fn decode(input: &[u8]) -> Result<Decoded, Error> {
     let (aw, ah) = (right - left, bottom - top);
 
     let pattern = cfa_pattern(raw)?;
-    let (mut black, varies) = black_levels(raw, aw, ah)?;
+    let (mut black, varies) = black_levels(raw, &pattern, aw, ah)?;
     if varies {
         warnings.push(Warning::BlackLevelDeltaApproximated);
     }
@@ -97,7 +97,7 @@ pub(crate) fn decode(input: &[u8]) -> Result<Decoded, Error> {
 
     // Guard against black levels at or above white (validate rejects them)
     // but let tiny float noise through.
-    for b in black.iter_mut().flatten() {
+    for b in black.iter_mut() {
         *b = b.max(0.0);
     }
     let cfa = CfaImage {
@@ -194,16 +194,17 @@ fn find_raw_ifd(tiff: &Tiff) -> Result<&Ifd, Error> {
 }
 
 /// CFAPattern as colours, counted from the ActiveArea corner.
-fn cfa_pattern(raw: &Ifd) -> Result<[[Color; 2]; 2], Error> {
+fn cfa_pattern(raw: &Ifd) -> Result<CfaPattern, Error> {
     let dim = raw
         .get(tag::CFA_REPEAT_PATTERN_DIM)
         .and_then(Entry::uints)
         .unwrap_or(vec![2, 2]);
-    if dim != [2, 2] {
+    if dim.len() != 2 || !dim.iter().all(|d| (1..=6).contains(d)) {
         return Err(Error::Unsupported(format!(
-            "CFA repeat pattern {dim:?}; only 2×2 Bayer is supported"
+            "CFA repeat pattern {dim:?}; only 2×2 Bayer and 6×6 X-Trans are supported"
         )));
     }
+    let (rows, cols) = (dim[0] as usize, dim[1] as usize);
     if raw.uint(tag::CFA_LAYOUT).unwrap_or(1) != 1 {
         return Err(Error::Unsupported("non-rectangular CFA layout".into()));
     }
@@ -214,7 +215,7 @@ fn cfa_pattern(raw: &Ifd) -> Result<[[Color; 2]; 2], Error> {
     let pat = raw
         .get(tag::CFA_PATTERN)
         .and_then(Entry::uints)
-        .filter(|p| p.len() == 4)
+        .filter(|p| p.len() == rows * cols)
         .ok_or_else(|| Error::Malformed("missing or bad CFAPattern".into()))?;
     let color = |plane: u32| -> Result<Color, Error> {
         match plane_colors.get(plane as usize) {
@@ -226,64 +227,71 @@ fn cfa_pattern(raw: &Ifd) -> Result<[[Color; 2]; 2], Error> {
             ))),
         }
     };
-    Ok([
-        [color(pat[0])?, color(pat[1])?],
-        [color(pat[2])?, color(pat[3])?],
-    ])
+    Ok(CfaPattern {
+        rows,
+        cols,
+        colors: pat.into_iter().map(color).collect::<Result<_, _>>()?,
+    })
 }
 
-/// BlackLevel by 2×2 position, plus the average BlackLevelDeltaH/V for each
-/// position. The flag says whether the deltas vary enough that the average
-/// is only an approximation.
-fn black_levels(raw: &Ifd, aw: usize, ah: usize) -> Result<([[f32; 2]; 2], bool), Error> {
-    let [rows, cols] = match raw.get(tag::BLACK_LEVEL_REPEAT_DIM).and_then(Entry::uints) {
+/// BlackLevel for each position of the CFA pattern, plus the average
+/// BlackLevelDeltaH/V for each position. The flag says whether the deltas
+/// vary enough that the average is only an approximation.
+fn black_levels(
+    raw: &Ifd,
+    pattern: &CfaPattern,
+    aw: usize,
+    ah: usize,
+) -> Result<(Vec<f32>, bool), Error> {
+    let (rows, cols) = (pattern.rows, pattern.cols);
+    let [br, bc] = match raw.get(tag::BLACK_LEVEL_REPEAT_DIM).and_then(Entry::uints) {
         Some(d) if d.len() == 2 => [d[0] as usize, d[1] as usize],
         _ => [1, 1],
     };
-    if !matches!(rows, 1 | 2) || !matches!(cols, 1 | 2) {
+    if br == 0 || bc == 0 || rows % br != 0 || cols % bc != 0 {
         return Err(Error::Unsupported(format!(
-            "BlackLevelRepeatDim {rows}×{cols}; only patterns that repeat within 2×2 are supported"
+            "BlackLevelRepeatDim {br}×{bc} doesn't divide the {rows}×{cols} CFA pattern"
         )));
     }
     let levels = raw
         .get(tag::BLACK_LEVEL)
         .and_then(Entry::floats)
         .unwrap_or(vec![0.0]);
-    let mut black = [[0f32; 2]; 2];
-    for (r, row) in black.iter_mut().enumerate() {
-        for (c, b) in row.iter_mut().enumerate() {
-            let i = (r % rows) * cols + (c % cols);
-            *b = *levels.get(i).or(levels.first()).unwrap_or(&0.0) as f32;
+    let mut black = vec![0f32; rows * cols];
+    for r in 0..rows {
+        for c in 0..cols {
+            let i = (r % br) * bc + (c % bc);
+            black[r * cols + c] = *levels.get(i).or(levels.first()).unwrap_or(&0.0) as f32;
         }
     }
 
-    // Deltas: average them by parity and fold the average into each
-    // position, keeping the buffer type's per-position black level.
+    // Deltas: average them by phase within the pattern and fold the average
+    // into each position, keeping the buffer type's per-position black level.
     let mut varies = false;
-    let mut per_parity = |t: u16, len: usize| -> [f32; 2] {
+    let mut per_phase = |t: u16, len: usize, n: usize| -> Vec<f32> {
         let Some(d) = raw
             .get(t)
             .and_then(Entry::floats)
             .filter(|d| d.len() == len)
         else {
-            return [0.0; 2];
+            return vec![0.0; n];
         };
-        let mut out = [0f32; 2];
-        for (p, o) in out.iter_mut().enumerate() {
-            let vals: Vec<f64> = d.iter().skip(p).step_by(2).copied().collect();
-            let mean = vals.iter().sum::<f64>() / vals.len().max(1) as f64;
-            if vals.iter().any(|v| (v - mean).abs() > 0.5) {
-                varies = true;
-            }
-            *o = mean as f32;
-        }
-        out
+        (0..n)
+            .map(|p| {
+                let vals: Vec<f64> = d.iter().skip(p).step_by(n).copied().collect();
+                let mean = vals.iter().sum::<f64>() / vals.len().max(1) as f64;
+                if vals.iter().any(|v| (v - mean).abs() > 0.5) {
+                    varies = true;
+                }
+                mean as f32
+            })
+            .collect()
     };
-    let dh = per_parity(tag::BLACK_LEVEL_DELTA_H, aw);
-    let dv = per_parity(tag::BLACK_LEVEL_DELTA_V, ah);
-    for (r, row) in black.iter_mut().enumerate() {
-        for (c, b) in row.iter_mut().enumerate() {
-            *b += dv[r] + dh[c];
+    let dh = per_phase(tag::BLACK_LEVEL_DELTA_H, aw, cols);
+    let dv = per_phase(tag::BLACK_LEVEL_DELTA_V, ah, rows);
+    for r in 0..rows {
+        for c in 0..cols {
+            black[r * cols + c] += dv[r] + dh[c];
         }
     }
     Ok((black, varies))
@@ -521,6 +529,23 @@ mod tests {
         s.height = 10_000;
         s.active_area = [0, 0, 10_000, 20_000];
         assert!(matches!(decode(&s.to_bytes()), Err(Error::Malformed(_))));
+    }
+
+    #[test]
+    fn black_repeat_that_does_not_divide_the_pattern_is_unsupported() {
+        let pattern = CfaPattern::from_grid(CfaPattern::XTRANS_X100S);
+        let mut raw = Ifd::default();
+        raw.set(tag::BLACK_LEVEL_REPEAT_DIM, Entry::shorts(&[4, 4]));
+        raw.set(tag::BLACK_LEVEL, Entry::shorts(&[64; 16]));
+        assert!(matches!(
+            black_levels(&raw, &pattern, 60, 60),
+            Err(Error::Unsupported(_))
+        ));
+        raw.set(tag::BLACK_LEVEL_REPEAT_DIM, Entry::shorts(&[2, 3]));
+        raw.set(tag::BLACK_LEVEL, Entry::shorts(&[1, 2, 3, 4, 5, 6]));
+        let (black, _) = black_levels(&raw, &pattern, 60, 60).unwrap();
+        assert_eq!(black[0..6], [1.0, 2.0, 3.0, 1.0, 2.0, 3.0]);
+        assert_eq!(black[6..12], [4.0, 5.0, 6.0, 4.0, 5.0, 6.0]);
     }
 
     #[test]

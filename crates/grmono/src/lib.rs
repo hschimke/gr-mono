@@ -1,12 +1,14 @@
-//! Turn colour Ricoh GR IV DNGs into linear monochrome DNGs without
-//! demosaicing, to preview how a GR IV Monochrome would render a shot.
+//! Turn colour DNGs into linear monochrome DNGs without demosaicing: Ricoh
+//! GR IV files, to preview how a GR IV Monochrome would render a shot, and
+//! those of other 2×2 Bayer and X-Trans cameras.
 //!
 //! The library is bytes in, bytes out: [`convert`] takes the input DNG's
 //! bytes and returns the output DNG's bytes plus any [`Warning`]s. It never
 //! touches the file system and never prints; that is the CLI's job.
 //!
 //! Every output value comes only from the photosites of its own pixel
-//! ([`Mode::Pixel`]) or its own CFA-aligned 2×2 block ([`Mode::Merge4`]).
+//! ([`Mode::Pixel`]) or its own CFA-aligned 2×2 block ([`Mode::Merge4`],
+//! Bayer only).
 //! [`Mode::PixelLocal`] is the first exception: each photosite is scaled by a
 //! gain smoothed from its neighbourhood, but its detail is still its own.
 //! [`Mode::PixelEdge`], experimental, is the second: its gains follow hue
@@ -28,7 +30,7 @@ pub mod tiff;
 
 use std::fmt;
 
-pub use cfa::{CfaImage, Color};
+pub use cfa::{Cells, CfaImage, CfaPattern, Color};
 pub use mono::MonoImage;
 
 /// How photosites become grey pixels.
@@ -203,8 +205,9 @@ pub enum Warning {
         id: u32,
         name: &'static str,
     },
-    /// A whole opcode list (1 or 2) was dropped: those lists act on the raw
-    /// mosaic, which the output no longer has.
+    /// A whole opcode list was dropped: list 1, which acts on the raw mosaic
+    /// the output no longer has, or a list 2 or 3 that could not be parsed
+    /// (`count` 0).
     OpcodeListSkipped { list: u8, count: usize },
     /// The file has no AsShotNeutral, so white balance was taken as neutral
     /// (1, 1, 1). Highlights may clip early or late.
@@ -287,6 +290,25 @@ pub fn convert(input: &[u8], opts: &Options) -> Result<Converted, Error> {
         meta,
         mut warnings,
     } = decode::decode(input)?;
+    if cfa.is_xtrans() {
+        match opts.mode {
+            Mode::Merge4 => {
+                return Err(Error::InvalidOptions(
+                    "merge4 needs a 2×2 Bayer file and this one is X-Trans; \
+                     use --mode pixel-local (or --preset best)"
+                        .into(),
+                ))
+            }
+            Mode::PixelEdge => {
+                return Err(Error::InvalidOptions(
+                    "pixel-edge needs a 2×2 Bayer file and this one is X-Trans; \
+                     use --mode pixel-local (or --preset best)"
+                        .into(),
+                ))
+            }
+            Mode::Pixel | Mode::PixelLocal => {}
+        }
+    }
     let mono = match opts.mode {
         Mode::Merge4 => mono::merge4(&cfa, opts.weights),
         Mode::Pixel => mono::pixel(&cfa, opts.weights),

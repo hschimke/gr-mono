@@ -22,7 +22,7 @@
 //! Planes are row-major `f32`, `w`×`h`. Filters use mirror borders
 //! (reflecting about the edge site), which keep the Bayer parity.
 
-use crate::{CfaImage, Color, Weights};
+use crate::{CfaImage, CfaPattern, Color, Weights};
 
 /// Explicit diffusion steps.
 pub const DIFFUSION_ITERS: usize = 5;
@@ -177,21 +177,23 @@ struct Products {
 /// Per-site Bayer signs: `s1`, `s2` and the two axis carriers `h`, `vv`
 /// (with `s2 = (h + vv) / 2`).
 struct Signs {
-    pattern: [[Color; 2]; 2],
+    pattern: CfaPattern,
     red: (usize, usize),
 }
 
 impl Signs {
-    fn new(pattern: [[Color; 2]; 2]) -> Signs {
+    /// `pattern` must be 2×2 Bayer.
+    fn new(pattern: &CfaPattern) -> Signs {
+        let pattern = pattern.clone();
         let red = (0..4)
             .map(|p| (p / 2, p % 2))
-            .find(|&(r, c)| pattern[r][c] == Color::Red)
+            .find(|&(r, c)| pattern.at(r, c) == Color::Red)
             .unwrap_or((0, 0));
         Signs { pattern, red }
     }
     #[inline]
     fn s1(&self, y: usize, x: usize) -> f32 {
-        if self.pattern[y % 2][x % 2] == Color::Green {
+        if self.pattern.at(y, x) == Color::Green {
             -1.0
         } else {
             1.0
@@ -199,7 +201,7 @@ impl Signs {
     }
     #[inline]
     fn s2(&self, y: usize, x: usize) -> f32 {
-        match self.pattern[y % 2][x % 2] {
+        match self.pattern.at(y, x) {
             Color::Red => 1.0,
             Color::Blue => -1.0,
             Color::Green => 0.0,
@@ -345,7 +347,7 @@ fn diffuse(f: &mut [f32], g: &[f32], w: usize, h: usize) {
 /// the clamp at white.
 pub(crate) fn edge_mono(cfa: &CfaImage, weights: Weights, ok: &[f32]) -> Vec<f32> {
     let (w, h) = (cfa.width, cfa.height);
-    let sg = Signs::new(cfa.pattern);
+    let sg = Signs::new(&cfa.pattern);
     let max = cfa.neutral.iter().copied().fold(f32::MIN, f32::max);
     let gain = |c: Color| max / cfa.neutral[c.index()];
     let u: Vec<f32> = (0..w * h)

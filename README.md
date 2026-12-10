@@ -3,6 +3,8 @@
 Turn colour Ricoh GR IV DNGs into linear **monochrome DNGs** without
 demosaicing, to preview how a GR IV Monochrome would render your own shots.
 The output is a raw file you edit in Lightroom like a real Monochrome file.
+Colour DNGs from other cameras become mono raw files the same way: see
+[Cameras](#cameras).
 
 The design is in [docs/design.md](docs/design.md), and its
 [implementation notes](docs/design.md#implementation-notes) list where the
@@ -21,38 +23,76 @@ grmono ~/Pictures/GR/2026-12-05/
 ```
 grmono [OPTIONS] <INPUT>...
 
+  --preset <best|day|night> settings that suit most shots of that kind
   --mode <merge4|pixel|pixel-local|pixel-edge>
                             conversion mode            [default: merge4]
-  --filter <none|red>       filter emulation preset    [default: none]
+  --filter <none|red>       colour filter to emulate   [default: none]
   --weights <R,G,B>         custom channel weights (overrides --filter)
   --out-dir <DIR>           where to write             [default: next to input]
   --overwrite               replace existing outputs   [default: skip them]
-  --compress                lossless JPEG pixel data   [default: uncompressed]
+  --uncompressed            store pixels uncompressed  [default: lossless JPEG]
 ```
 
 - **merge4**: one pixel per 2×2 block. About 6.5MP, clean tones, no grid.
 - **pixel**: one pixel per photosite. Full 26MP, with a filter grid on
   saturated colours.
-- **pixel-local**: one pixel per photosite, each scaled by a gain that
-  varies slowly across the frame. Full 26MP, no grid, and the same tones as
-  merge 4. It looks at neighbouring photosites, which only set the gains: see the
+- **pixel-local**: one pixel per photosite, each scaled by a gain taken
+  from neighbouring photosites of similar colour. Full 26MP, no grid, and
+  the same tones as merge 4. It looks at neighbouring photosites, which
+  only set the gains: see the
   [design](docs/design.md#pixel-with-local-gains).
 - **pixel-edge** (experimental): like pixel-local, but the colour follows
   hue edges, so colour boundaries and coloured detail leave no grid either.
   Where a photosite's own channel is too weak to trust, its value is built
-  from its neighbours: the one mode that does that. About 4 times slower
-  than pixel-local and needs about 2 GB of memory per file. See the
+  from its neighbours: the one mode that does that. Bayer only, about twice
+  as slow as pixel-local, and needs about 2 GB of memory per file. See the
   [design](docs/design.md#pixel-with-edge-aware-colour-experimental).
 
-`--compress` stores the pixels with lossless JPEG, as the camera does. Files
-come out at about 68% of the size in merge 4 and 65–71% in the full-size
-modes, with identical values. It needs the `rawler` feature, which the CLI
-always has.
+If you don't want to pick, use a preset. They come from comparing every
+mode on 30 GR IV samples:
+
+| Preset | Same as | For |
+|---|---|---|
+| `best` | `--mode pixel-local` | Most shots. Full size, no grid, sharper than merge 4. |
+| `day` | `--mode pixel-local --filter red` | Daylight, especially blue sky and clouds. Darkens blue and green, so skin and red objects come out lighter. |
+| `night` | `--mode merge4` | High ISO and artificial light. Averaging four photosites halves the noise, and there is no grid in the glow around lights, where pixel-local still leaves a little. |
+
+`--mode`, `--filter` and `--weights` override the preset's choices, so
+`--preset day --filter none` is `best`. Outputs keep their usual names,
+so a preset's output is the same file as the equivalent flags'.
+
+Pixels are stored with lossless JPEG, as the camera does; `--uncompressed`
+turns that off. Compressed files come out at about 68% of the size in
+merge 4 and 65–71% in the full-size modes, with identical values. It needs
+the `rawler` feature, which the CLI always has.
 
 Outputs are named `<stem>_mono-<mode>[-<filter>].dng`. Originals are never
 modified. Folders are scanned at the top level only. Already-mono DNGs,
 including earlier outputs, are skipped. The exit status is non-zero if any
 file failed.
+
+## Cameras
+
+| Camera | Files | Modes |
+|---|---|---|
+| Ricoh GR IV | in-camera DNG | all |
+| Leica M (Typ 240) | in-camera DNG | all |
+| Canon EOS 5D Mark III | DNG from Adobe DNG Converter | all |
+| Fujifilm X100S (X-Trans) | DNG from Adobe DNG Converter | `pixel` and `pixel-local` only |
+
+These are the cameras checked on real files. Any other colour DNG with a
+2×2 Bayer filter should work in every mode.
+
+- **X-Trans.** Merge 4 needs a 2×2 Bayer filter, so it refuses X-Trans
+  files with an error. That includes the default mode and `--preset night`.
+  Use `--preset best` or `--mode pixel-local`. Pixel-local works on 3×3
+  cells for X-Trans and leaves no grid.
+- **Other raw formats** (CR2, NEF, RAF, ARW and so on) aren't read. Convert
+  them to DNG first, for example with Adobe DNG Converter. A folder scan
+  prints one note for each folder that has such files.
+- **The red filter and the presets** were tuned on the GR IV. Other
+  cameras' colour filters differ, so the same settings can give somewhat
+  different tones.
 
 ## Layout
 

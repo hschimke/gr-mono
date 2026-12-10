@@ -399,8 +399,12 @@ B is now grmono's experimental `--mode pixel-edge` (`crates/grmono/src/edge.rs`)
 - **It matches the Python.** The Rust output equals B's to 6e-7 on three
   real crops (`tests/test_rust_edge_parity.py`, from dumps that
   `dump_cfa` writes).
-- **Cost:** about 4.5 s and 2 GB per 26MP file, against 1.1 s and 0.7 GB
+- **Cost:** about 4.7 s and 1.9 GB per 26MP file, against 2.1 s and 1.2 GB
   for pixel-local.
+- **Pixel-local has moved on.** Main gave pixel-local colour-aware gains on
+  the same day, so every comparison in this report is against its first
+  version. The new one follows a clean colour step as closely as B does;
+  B against it on real files is still to be measured.
 
 ## Recommendation and next experiment
 

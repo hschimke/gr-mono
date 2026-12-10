@@ -40,8 +40,9 @@ Goals
 Non-goals (v1)
 
 - Any colour output.
-- Other cameras or raw formats (keep the input side swappable so they can
-  come later).
+- Proprietary raw formats: convert to DNG first. (Other cameras' DNGs are
+  supported since Dec 9, 2026: see
+  [Wider camera support](#wider-camera-support-dec-9-2026).)
 - A GUI.
 - Recreating Ricoh's Solid and Grainy JPEG looks.
 - An exact spectral match to the Monochrome sensor.
@@ -228,16 +229,27 @@ This mode uses them for that and nothing else. It assumes colour changes
 more slowly across the frame than brightness does, as demosaicing does.
 
 1. On the 2×2 block grid, compute merge 4 before its clamp, `m`, and each
-   position's normalised value `v_p`.
-2. Smooth both with a Gaussian of sigma 2 blocks (4 photosites). Leave out
-   any block with a clipped photosite, so blown highlights don't pull on
-   their surroundings.
-3. Each position's gain is `k_p = G(m) / G(v_p)`. Where `G(v_p)` is near
-   zero (about 2⁻¹² of the range) it fades to the camera's white-balance
-   gain rather than dividing noise by noise.
-4. Every photosite becomes `p = min(1, k_p · v)`. A block with a clipped
-   photosite has lost its colour, so all four of its sites take merge 4's
-   value instead.
+   position's normalised value `v_p`. Leave out any block with a clipped
+   photosite from everything below, so blown highlights don't pull on their
+   surroundings.
+2. Each block's colour is `ln((v_p + f) / (m + f))` for its four
+   positions, with `f` = 0.002 so near-black blocks, whose colour is mostly
+   noise, read as neutral.
+3. Each position's gain is `k_p = Σ w·m / Σ w·v_p` over a Gaussian
+   neighbourhood of sigma 2 blocks (4 photosites), where each neighbour's
+   weight also falls with how far its colour is from this block's
+   (Gaussian, sigma 0.3 in log ratio). The block is compared by its own
+   colour, its neighbours by theirs smoothed over 1.5 blocks. The block
+   itself is left out of the sums: neighbours set its gain, its photosites
+   only supply values. Where `Σ w·v_p` is near zero (about 2⁻¹² of the
+   range) the gain fades to the camera's white-balance gain rather than
+   dividing noise by noise.
+4. Every photosite becomes `p = min(1, k_p · v)`. Two cases use the block's
+   merge 4 value instead, which comes from its own four photosites only. A
+   block with a clipped photosite has lost its colour, so all four of its
+   sites take it. A site whose gain is more than 4 times its white-balance
+   gain saw almost none of the light, so its value is mostly noise: it
+   fades to merge 4 by 8 times.
 
 In an area of even colour every site reads merge 4's value, so the grid is
 gone and tones match merge 4, filter presets included. Unlike pixel mode, a
@@ -250,13 +262,43 @@ at double size: no grid, but also no extra detail. Stretched to the whole
 frame it becomes one gain per channel, and the grid is back. 2 blocks worked
 best on real files. 8 blocks left visible grid along colour edges.
 
+**Colour-aware gains** (Dec 9, 2026). The first version smoothed `m` and
+`v_p` with a plain Gaussian, `k_p = G(m) / G(v_p)`. That is a
+brightness-weighted average of colour, so a dark block next to a bright one
+of another colour took the bright side's gains: a dotted fringe along
+colour edges, such as dark red leaves against sunlit jeans, and a heavy
+grid in the coloured glow around lights at night. Weighting neighbours by
+colour fixes it. Three choices, each tried the other way first:
+
+- **The block is left out of its own gain.** With it in, a block whose fine
+  detail makes it look slightly off-colour leans on its own values, and its
+  detail normalises itself away: only 54–78% of the finest-scale detail
+  survived on real files.
+- **Neighbours are compared at a coarser scale than detail**, and the block
+  itself by its own colour. Comparing both at the block scale lets fine
+  detail read as colour: 28–66% of it survived. Comparing both smoothed by
+  brightness lets a bright area set the colour of the dark blocks beside it,
+  and the fringe stays on hard edges.
+- **The colour tolerance is loose (0.3).** At 0.15 the grid falls further,
+  but noise and detail read as colour and 10–45% of the finest-scale detail
+  goes.
+
+A fade towards merge 4 for whole blocks that straddle a colour edge was
+tried as well and rejected: inside one block, a colour edge can't be told
+from real detail a photosite or two wide, and it took 30–65% of the
+finest-scale detail with it.
+
 Known limits:
 
 - **Fast colour changes**, such as the coloured glow right around a light,
   keep a faint grid: the gains can't follow colour that changes within a few
-  photosites.
+  photosites. Colour-aware gains cut it a lot but not to nothing.
+- **A block that straddles a colour edge** has photosites of two colours,
+  which no gain fits. Along such an edge one row of blocks can keep a faint
+  grid.
 - **Weak channels are amplified**: blue sites on a deep red object get a
-  large gain, and their noise with it.
+  large gain, and their noise with it, up to 4 times their white-balance
+  gain, past which they fade to merge 4.
 - **The frame edge** is smoothed from one side only, so along a strong colour
   gradient the outermost 6 blocks drift slightly from merge 4's tone. Most of
   that margin is outside the DefaultCrop.
@@ -274,17 +316,41 @@ percentage of brightness.
 | R0000523 | 6.6% | 0.28% | 1.18% |
 
 By eye it is sharper than merge 4: the number plate in R0000508 reads
-clearly, while merge 4 blurs one digit. A conversion takes about 1.1 s per
-file on the release build.
+clearly, while merge 4 blurs one digit. A conversion took about 1.1 s per
+file on the release build; with colour-aware gains it takes about 1.7 s.
+
+**Colour-aware gains, measured on 23 GR IV samples** (Dec 9, 2026). The
+grid above is averaged over the frame, and real detail dominates such an
+average: by that measure the first version already scored below a
+demosaic. What remained was local, along colour edges and around lights.
+So this measure is local: the sign-consistent 2×2 pattern over 9×9 blocks,
+as a share of brightness, minus the same for an AHD demosaic of the same
+frame. A "hotspot" is a block where that excess is over 3%.
+
+- **Hotspots fell on every frame**, by 2× to 25×: for example 0.084% →
+  0.019% of blocks on R0000500 (the shirt and bush), 0.243% → 0.050% on
+  R0000508 (night), 1.78% → 0.78% on R0000354, the worst frame either way.
+  The 99.9th percentile of the excess fell from 1.6–8.8% to 1.4–4.9%.
+- **Fine detail**: within-block energy, where the first version showed no
+  grid, is 98–105% of before on most daylight frames. It is lower (55–85%)
+  on frames that had a lot of grid, and in deep shadow. Crops of the
+  biggest drops show grid too faint for the mask that the first version had
+  and the new one doesn't, and shadow noise with the same texture as pixel
+  mode. Edges, faces and texture look unchanged.
+- **Weak channels**: photosites past 4× their white-balance gain occur only
+  near lights at night, about 0.07% of R0000508's sites. Their gains reached
+  17× their white-balance gain before (81× with colour-aware gains alone),
+  turning noise into black and white dots, some clipped at code 0.
 
 ### Pixel with edge-aware colour (experimental)
 
 Added Dec 9, 2026, from the moiré experiment
 (`experiments/moire/REPORT.md`, method B). Pixel with local gains assumes
-colour changes slowly: its gains are smoothed over about 4 photosites, so
-at a colour boundary or in fine coloured detail they are wrong, and the
-grid comes back there. This mode estimates the colour at every photosite
-with a field that stays sharp at hue edges.
+colour changes slowly: its gains come from neighbours over a few
+photosites, so where colour changes within that reach (the glow around a
+light, fine coloured detail) they are wrong and a faint grid remains. This
+mode estimates the colour at every photosite with a field that stays sharp
+at hue edges, and it is Bayer only.
 
 1. White-balance every photosite: `u = g_c·v`, so greys read the same on
    every colour.
@@ -314,8 +380,11 @@ experiment (colour zone plate 16.9 dB against 26.7). Any gain-only fallback
 has to assume a colour, and grey is badly wrong there. The sites are few,
 but they are where the colour estimate fails.
 
-In the experiment's synthetic benchmark this mode gains 1.7 dB over pixel
-with local gains, with 12 times less invented detail, and wins clearly at
+**Measured against the first pixel with local gains**, before its gains
+became colour-aware (same day, merged afterwards); it has not been compared
+with the colour-aware version yet, which already follows a clean colour step
+as closely. In the experiment's synthetic benchmark this mode gains 1.7 dB
+over that first version, with 12 times less invented detail, and wins clearly at
 colour edges and on coloured text. It loses to pixel with local gains on
 fine detail of constant colour (zone plate, neutral detail), where the wide
 window is right, and plain bilinear demosaicing is close behind it overall.
@@ -323,10 +392,10 @@ On real crops it is as sharp as pixel with local gains, without the dot
 pattern around bright lights or black dots in dark colours. It matches the
 Python prototype to 6e-7 (`experiments/moire/tests/test_rust_edge_parity.py`).
 
-Cost: about 4.5 s and 2 GB of memory per 26MP file on the release build,
-against 1.1 s and 0.7 GB for pixel with local gains. It stays experimental
-until it has been judged by eye against pixel with local gains on many more
-real files.
+Cost: about 4.7 s and 1.9 GB of memory per 26MP file on the release build,
+against 2.1 s and 1.2 GB for colour-aware pixel with local gains. It stays
+experimental until it has been judged by eye against colour-aware pixel with
+local gains on many more real files.
 
 ### Write the DNG
 
@@ -372,8 +441,7 @@ exits non-zero if any file failed.
       --weights <R,G,B>         custom channel weights (overrides --filter)
       --out-dir <DIR>           where to write             [default: next to input]
       --overwrite               replace existing outputs   [default: skip them]
-      --compress                lossless JPEG pixel data   [default: uncompressed]
-  --compress                lossless JPEG pixel data   [default: uncompressed]
+      --uncompressed            store pixels uncompressed  [default: lossless JPEG]
 
 Example: `grmono --mode pixel ~/Pictures/GR/2026-12-05/` writes
 `R0001234_mono-pixel.dng` beside each original.
@@ -502,14 +570,16 @@ into place. Two inputs mapping to one output name in a single run are
 reported as a failure instead of overwriting each other. Decoder panics are
 caught per file.
 
-**Compressed output** (`--compress`, `Compression::LosslessJpeg`): pixel
+**Compressed output** (`Compression::LosslessJpeg`): pixel
 data is stored as 256×256 tiles, each a one-component, 16-bit lossless JPEG
 with predictor 1 (Compression 7), encoded with rawler's `ljpeg92` encoder.
 Edge tiles repeat the last row and column. Everything else in the file is
-the same as uncompressed output. It is opt-in until `dng_validate` and
-Lightroom have opened it. Without the `rawler` feature it is refused as an
-invalid option. It doesn't use more stored precision, which would save more
-(about 7 points of file size per bit dropped). The residuals are dominated
+the same as uncompressed output. The CLI writes it by default since Dec 9,
+2026 (`--uncompressed` opts out; `--compress` is still accepted, hidden).
+The library's default stays `Compression::None`, because lossless JPEG
+needs the `rawler` feature: without it, it is refused as an invalid
+option. It doesn't use more stored precision, which would save more (about
+7 points of file size per bit dropped). The residuals are dominated
 by noise, so lossless compression of 16-bit codes saves only about a third.
 
 **Hostile input**: the TIFF reader caps IFD count, nesting, entry count and
@@ -548,6 +618,52 @@ The same 11 files, in merge 4, pixel and pixel-local:
   including 0, 65535 and jumps of 32768 that wrap in 16-bit prediction.
 - **Uncompressed output is unchanged.** All 33 uncompressed outputs are
   byte-identical to those of the build before this change.
+
+### Wider camera support (Dec 9, 2026)
+
+Planned in
+[docs/superpowers/plans/2026-12-09-wider-camera-support.md](superpowers/plans/2026-12-09-wider-camera-support.md),
+which records the sample survey and the calls below.
+
+- **Any 2×2 Bayer DNG.** `CfaImage` holds an N×M pattern with one black
+  level per pattern position, both still anchored at the ActiveArea corner.
+  BlackLevelRepeatDim must divide the pattern. Bayer output is
+  byte-identical to the build before (checked on synthetic files and on
+  342 real outputs in every mode and filter).
+- **X-Trans** (6×6). Pixel mode works per pattern position. Merge 4 is
+  refused with an error naming pixel-local, never swapped for another mode
+  silently, because the output name says `merge4`. Pixel-local runs on a
+  grid of 3×3 cells with one gain per colour. Cells start at the first
+  offset where every cell holds 2 red, 5 green and 2 blue photosites: one
+  column in on the X100S. Sites outside whole cells use the nearest cell's
+  gains. The gains' reach is set in photosites (4, and 3 for the colour
+  guide), which is exactly the old 2 and 1.5 blocks on Bayer.
+- **OpcodeList2 FixVignetteRadial** moves to the front of OpcodeList3. It
+  is a gain in normalised coordinates, so it applies the same way to the
+  linear mono image, and placing it first keeps it ahead of any warp. Every
+  other list-2 opcode is skipped with a warning; list 1 is still dropped.
+- **Raw files that aren't DNG** in a scanned folder get one note per
+  folder pointing to Adobe DNG Converter. Naming one directly fails with
+  the same advice.
+- The red filter and presets are not retuned per camera.
+
+### Verified on real files, other cameras (Dec 9, 2026)
+
+- **Leica M (Typ 240)**: 24 in-camera DNGs (BGGR, lossless JPEG, no
+  ActiveArea, BlackLevel 0). **Canon EOS 5D Mark III**: 3 DNGs from Adobe DNG
+  Converter. Both convert in every mode and filter with no warnings, and
+  were byte-identical before and after the change.
+- **Fujifilm X100S**: 9 DNGs from Adobe DNG Converter (6×6 X-Trans,
+  FixVignetteRadial in list 2, WarpRectilinear in list 3). All 9 convert in
+  pixel and pixel-local, with and without the red filter, with no
+  warnings, in 0.7 s (pixel) and 2.9 s (pixel-local) for the batch. Merge 4
+  refuses them.
+- **No grid in pixel-local.** On a 180×300 patch of blue sky at 100%, the
+  spread of the 36 X-Trans phase means falls from 18.9 (pixel) to 0.26
+  (pixel-local) 8-bit levels.
+- **Vignetting carried over.** Apple ImageIO applies the promoted opcode:
+  the sky's top-left corner against its top centre goes from 0.73 to 0.92.
+- **Canon CR2s** in the same folder get the note and are left alone.
 
 ### Not yet verified
 

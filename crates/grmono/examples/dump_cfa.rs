@@ -109,12 +109,13 @@ fn write_npy(path: &Path, descr: &str, h: usize, w: usize, data: &[u8]) {
 }
 
 fn meta(cfa: &CfaImage, crop: [usize; 4]) -> String {
-    let p = cfa.pattern.map(|r| r.map(|c| c.index()));
+    assert!(cfa.pattern.is_bayer(), "dump_cfa handles Bayer files only");
+    let p: Vec<usize> = cfa.pattern.colors.iter().map(|c| c.index()).collect();
     format!(
         "{{\"pattern\": [[{},{}],[{},{}]], \"neutral\": [{},{},{}], \"black\": [[{},{}],[{},{}]], \"white\": {}, \"crop\": [{},{},{},{}]}}\n",
-        p[0][0], p[0][1], p[1][0], p[1][1],
+        p[0], p[1], p[2], p[3],
         cfa.neutral[0], cfa.neutral[1], cfa.neutral[2],
-        cfa.black[0][0], cfa.black[0][1], cfa.black[1][0], cfa.black[1][1],
+        cfa.black[0], cfa.black[1], cfa.black[2], cfa.black[3],
         cfa.white, crop[0], crop[1], crop[2], crop[3]
     )
 }

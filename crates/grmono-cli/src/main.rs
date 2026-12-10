@@ -31,18 +31,28 @@ struct Cli {
     #[arg(required = true, value_name = "INPUT")]
     inputs: Vec<PathBuf>,
 
+    /// Settings that did best across the sample shots: best = pixel-local,
+    /// no filter (sharp, full size, no grid: the safe pick for most shots);
+    /// day = pixel-local with the red filter (darker blue skies, brighter
+    /// clouds); night = merge4, no filter (four photosites per pixel halve
+    /// high-ISO noise, with no grid around lights). --mode, --filter and
+    /// --weights override the preset's choices.
+    #[arg(long, value_enum)]
+    preset: Option<PresetArg>,
+
     /// Conversion mode: merge4 = one pixel per 2×2 block (clean, quarter
     /// size); pixel = one pixel per photosite (full size, filter grid on
     /// saturated colours); pixel-local = one pixel per photosite with
     /// local gains (full size, no grid; neighbours set each site's gain);
     /// pixel-edge = experimental, like pixel-local but its colour follows
     /// hue edges, and weak sites take a value from their neighbours.
-    #[arg(long, value_enum, default_value_t = ModeArg::Merge4)]
-    mode: ModeArg,
+    /// [default: merge4, or the preset's]
+    #[arg(long, value_enum)]
+    mode: Option<ModeArg>,
 
-    /// Filter emulation preset.
-    #[arg(long, value_enum, default_value_t = FilterArg::None)]
-    filter: FilterArg,
+    /// Colour filter to emulate. [default: none, or the preset's]
+    #[arg(long, value_enum)]
+    filter: Option<FilterArg>,
 
     /// Custom red, green and blue channel weights, e.g. 1,0.3,0.1.
     /// Overrides --filter.
@@ -57,13 +67,36 @@ struct Cli {
     #[arg(long)]
     overwrite: bool,
 
-    /// Store pixels with lossless JPEG, as the camera does: files about 30%
-    /// smaller, with identical values.
+    /// Store pixels uncompressed instead of with lossless JPEG. Lossless
+    /// JPEG, as the camera uses, is the default: files about 30% smaller,
+    /// with identical values.
     #[arg(long)]
+    uncompressed: bool,
+
+    /// Lossless JPEG output. The default now; kept so older scripts still run.
+    #[arg(long, hide = true, conflicts_with = "uncompressed")]
     compress: bool,
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum PresetArg {
+    Best,
+    Day,
+    Night,
+}
+
+impl PresetArg {
+    /// The mode and filter each preset stands for.
+    fn settings(self) -> (ModeArg, FilterArg) {
+        match self {
+            PresetArg::Best => (ModeArg::PixelLocal, FilterArg::None),
+            PresetArg::Day => (ModeArg::PixelLocal, FilterArg::Red),
+            PresetArg::Night => (ModeArg::Merge4, FilterArg::None),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum ModeArg {
     Merge4,
     Pixel,
@@ -71,7 +104,7 @@ enum ModeArg {
     PixelEdge,
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum FilterArg {
     None,
     Red,
@@ -105,13 +138,16 @@ struct Plan {
 
 impl Plan {
     fn from(cli: &Cli) -> Plan {
-        let mode = match cli.mode {
+        let (preset_mode, preset_filter) = cli
+            .preset
+            .map_or((ModeArg::Merge4, FilterArg::None), PresetArg::settings);
+        let mode = match cli.mode.unwrap_or(preset_mode) {
             ModeArg::Merge4 => Mode::Merge4,
             ModeArg::Pixel => Mode::Pixel,
             ModeArg::PixelLocal => Mode::PixelLocal,
             ModeArg::PixelEdge => Mode::PixelEdge,
         };
-        let filter = match cli.filter {
+        let filter = match cli.filter.unwrap_or(preset_filter) {
             FilterArg::None => Filter::None,
             FilterArg::Red => Filter::Red,
         };
@@ -129,10 +165,10 @@ impl Plan {
             options: Options {
                 mode,
                 weights,
-                compression: if cli.compress {
-                    Compression::LosslessJpeg
-                } else {
+                compression: if cli.uncompressed {
                     Compression::None
+                } else {
+                    Compression::LosslessJpeg
                 },
             },
             suffix,
@@ -156,18 +192,60 @@ fn is_dng(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("dng"))
 }
 
-/// Expands folders into their top-level DNGs, sorted by name.
-fn collect(inputs: &[PathBuf], errors: &mut Vec<(PathBuf, String)>) -> Vec<PathBuf> {
+/// Raw formats other than DNG, which grmono can't read: a folder scan notes
+/// them instead of passing over them in silence.
+const RAW_EXTENSIONS: &[&str] = &[
+    "3fr", "arw", "cr2", "cr3", "crw", "dcr", "erf", "fff", "iiq", "k25", "kdc", "mef", "mos",
+    "mrw", "nef", "nrw", "orf", "pef", "raf", "raw", "rw2", "rwl", "sr2", "srf", "srw", "x3f",
+];
+
+/// The upper-cased extension of a raw file that isn't DNG, if it is one.
+fn non_dng_raw(path: &Path) -> Option<String> {
+    let ext = path.extension()?.to_str()?;
+    RAW_EXTENSIONS
+        .iter()
+        .any(|r| ext.eq_ignore_ascii_case(r))
+        .then(|| ext.to_ascii_uppercase())
+}
+
+/// What to tell the user about a folder's raw files that aren't DNG.
+fn non_dng_note(dir: &Path, exts: &[String]) -> String {
+    let mut kinds = exts.to_vec();
+    kinds.sort();
+    kinds.dedup();
+    let n = exts.len();
+    format!(
+        "{}: {n} raw file{} not in DNG format left alone ({}); convert {} to DNG first, \
+         for example with Adobe DNG Converter",
+        dir.display(),
+        if n == 1 { "" } else { "s" },
+        kinds.join(", "),
+        if n == 1 { "it" } else { "them" },
+    )
+}
+
+/// Expands folders into their top-level DNGs, sorted by name. Each folder
+/// that also holds raw files in other formats adds a note.
+fn collect(
+    inputs: &[PathBuf],
+    errors: &mut Vec<(PathBuf, String)>,
+    notes: &mut Vec<String>,
+) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for input in inputs {
         if input.is_dir() {
             match fs::read_dir(input) {
                 Ok(entries) => {
-                    let mut found: Vec<PathBuf> = entries
+                    let all: Vec<PathBuf> = entries
                         .filter_map(Result::ok)
                         .map(|e| e.path())
-                        .filter(|p| p.is_file() && is_dng(p))
+                        .filter(|p| p.is_file())
                         .collect();
+                    let others: Vec<String> = all.iter().filter_map(|p| non_dng_raw(p)).collect();
+                    if !others.is_empty() {
+                        notes.push(non_dng_note(input, &others));
+                    }
+                    let mut found: Vec<PathBuf> = all.into_iter().filter(|p| is_dng(p)).collect();
                     found.sort();
                     files.extend(found);
                 }
@@ -220,6 +298,15 @@ fn convert_one(
         Ok(c) => c,
         Err(Error::AlreadyMonochrome) => {
             return Ok(Outcome::Skipped("already a monochrome DNG".into()))
+        }
+        Err(Error::NotTiff) if non_dng_raw(input).is_none() => {
+            return Err(Error::NotTiff.to_string())
+        }
+        Err(Error::NotDng | Error::NotTiff) => {
+            return Err(
+                "not a DNG file; convert it to DNG first, for example with Adobe DNG Converter"
+                    .into(),
+            )
         }
         Err(e) => return Err(e.to_string()),
     };
@@ -295,9 +382,13 @@ fn main() -> ExitCode {
     }
 
     let mut failures = Vec::new();
-    let files = collect(&cli.inputs, &mut failures);
+    let mut notes = Vec::new();
+    let files = collect(&cli.inputs, &mut failures, &mut notes);
     for (path, msg) in &failures {
         eprintln!("error: {}: {msg}", path.display());
+    }
+    for note in &notes {
+        eprintln!("note: {note}");
     }
     let (mut converted, mut skipped) = (0, 0);
     let mut claimed = HashSet::new();
@@ -375,10 +466,63 @@ mod tests {
     }
 
     #[test]
-    fn compress_sets_lossless_jpeg_and_keeps_the_name() {
-        let p = plan(&["--compress"]);
+    fn presets_pick_mode_and_filter() {
+        let input = Path::new("/photos/R0001234.DNG");
+        let name = |args: &[&str]| plan(args).output_for(input);
+        assert_eq!(
+            name(&["--preset", "best"]),
+            Path::new("/photos/R0001234_mono-pixel-local.dng")
+        );
+        assert_eq!(
+            name(&["--preset", "day"]),
+            Path::new("/photos/R0001234_mono-pixel-local-red.dng")
+        );
+        assert_eq!(plan(&["--preset", "day"]).options.weights, Weights::RED);
+        assert_eq!(
+            name(&["--preset", "night"]),
+            Path::new("/photos/R0001234_mono-merge4.dng")
+        );
+        assert_eq!(plan(&["--preset", "night"]).options.weights, Weights::NONE);
+    }
+
+    #[test]
+    fn explicit_flags_override_the_preset() {
+        let input = Path::new("/photos/R0001234.DNG");
+        let name = |args: &[&str]| plan(args).output_for(input);
+        assert_eq!(
+            name(&["--preset", "day", "--filter", "none"]),
+            Path::new("/photos/R0001234_mono-pixel-local.dng")
+        );
+        assert_eq!(
+            name(&["--preset", "night", "--mode", "pixel-local"]),
+            Path::new("/photos/R0001234_mono-pixel-local.dng")
+        );
+        assert_eq!(
+            name(&["--preset", "day", "--mode", "merge4"]),
+            Path::new("/photos/R0001234_mono-merge4-red.dng")
+        );
+        assert_eq!(
+            name(&["--preset", "day", "--weights", "1,0.5,0"]),
+            Path::new("/photos/R0001234_mono-pixel-local-w1_0.5_0.dng")
+        );
+    }
+
+    #[test]
+    fn lossless_jpeg_is_the_default_and_keeps_the_name() {
+        let p = plan(&[]);
         assert_eq!(p.options.compression, Compression::LosslessJpeg);
-        assert_eq!(plan(&[]).options.compression, Compression::None);
+        assert_eq!(
+            plan(&["--compress"]).options.compression,
+            Compression::LosslessJpeg
+        );
+        assert_eq!(
+            plan(&["--uncompressed"]).options.compression,
+            Compression::None
+        );
+        assert_eq!(
+            plan(&["--uncompressed"]).output_for(Path::new("/p/R1.DNG")),
+            Path::new("/p/R1_mono-merge4.dng")
+        );
         assert_eq!(
             p.output_for(Path::new("/p/R1.DNG")),
             Path::new("/p/R1_mono-merge4.dng")

@@ -3,7 +3,7 @@
 use grmono::opcodes::{id, RawOpcode};
 use grmono::synth::SynthDng;
 use grmono::tiff::{tag, Ifd, Tiff};
-use grmono::{convert, Color, Error, Mode, Options, Warning, Weights};
+use grmono::{convert, CfaPattern, Color, Error, Mode, Options, Warning, Weights};
 
 const BLACK: f64 = 1024.0;
 const SPAN: f64 = 65535.0 - 1024.0;
@@ -100,7 +100,7 @@ fn every_bayer_phase_is_read_from_cfa_pattern() {
         [[Green, Blue], [Red, Green]],
     ] {
         let mut s = SynthDng::new(12, 12);
-        s.pattern = pattern;
+        s.pattern = CfaPattern::bayer(pattern);
         s.neutral = [1.0, 1.0, 1.0];
         s.fill(|_, _, c| if c == Blue { 0.9 } else { 0.0 });
         let out = convert(&s.to_bytes(), &opts(Mode::Pixel)).unwrap();
@@ -190,7 +190,11 @@ fn metadata_crop_and_opcodes_carry_over() {
     assert_eq!(
         out.warnings,
         vec![
-            Warning::OpcodeListSkipped { list: 2, count: 1 },
+            Warning::OpcodeSkipped {
+                list: 2,
+                id: id::GAIN_MAP,
+                name: "GainMap"
+            },
             Warning::OpcodeSkipped {
                 list: 3,
                 id: id::GAIN_MAP,
@@ -280,10 +284,211 @@ fn rejects_non_dngs_and_bad_weights() {
 #[test]
 fn decode_cfa_matches_synthetic_dimensions() {
     let mut s = SynthDng::new(20, 16);
-    s.pattern = [[Color::Green, Color::Red], [Color::Blue, Color::Green]];
+    s.pattern = CfaPattern::bayer([[Color::Green, Color::Red], [Color::Blue, Color::Green]]);
     s.fill(|_, _, _| 0.25);
     let cfa = grmono::decode_cfa(&s.to_bytes()).unwrap();
     assert_eq!((cfa.width, cfa.height), (16, 12));
     assert_eq!(cfa.pattern, s.pattern);
     assert_eq!(cfa.samples.len(), 16 * 12);
+}
+
+/// 64-bit FNV-1a: a stable digest of output bytes for the test below.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// Characterisation: Bayer output must stay byte-identical while the CFA
+/// handling is generalised. These digests were recorded at `ae141e9`.
+#[test]
+fn bayer_outputs_are_unchanged() {
+    type Scene = fn(u32, u32, Color) -> f64;
+    let scenes: [Scene; 3] = [
+        |r, c, col| {
+            (0.05 + 0.9 * ((r as f64 + c as f64) / 76.0).min(1.0)) * [1.0, 0.6, 0.3][col.index()]
+        },
+        |_, c, col| {
+            if c < 20 {
+                [0.7, 0.12, 0.05][col.index()]
+            } else {
+                0.3
+            }
+        },
+        |r, c, _| {
+            if r < 6 {
+                1.4
+            } else {
+                0.02 + 0.01 * (c % 7) as f64
+            }
+        },
+    ];
+    let mut digests = Vec::new();
+    for odd in [false, true] {
+        for scene in scenes {
+            let mut s = SynthDng::new(40, 36);
+            if odd {
+                s.active_area = [3, 1, 33, 39];
+            }
+            s.fill(scene);
+            let dng = s.to_bytes();
+            for mode in [Mode::Merge4, Mode::Pixel, Mode::PixelLocal] {
+                for weights in [Weights::NONE, Weights::RED] {
+                    let o = Options {
+                        mode,
+                        weights,
+                        ..Options::default()
+                    };
+                    digests.push(fnv1a(&convert(&dng, &o).unwrap().dng));
+                }
+            }
+        }
+    }
+    const EXPECTED: [u64; 36] = [
+        16789516968009130396,
+        15029004833787522141,
+        4320380404957249493,
+        3269420468371354188,
+        6083817981458087608,
+        1959683060198327419,
+        3040377445276849001,
+        5773179740294160745,
+        9676020751900528876,
+        822775019187741484,
+        17328079594467877156,
+        5928968516530638060,
+        364624002303593329,
+        16007068561489233465,
+        16948585163547394083,
+        1031342747741026567,
+        12253955690725927211,
+        7229403341377254918,
+        7410647375929017768,
+        5477863004698466750,
+        1791501282852746385,
+        18083422177680632742,
+        3401465485694445573,
+        3006679871922951793,
+        2735932149890527159,
+        15451038050789365777,
+        13559011868649863660,
+        4384515468624166341,
+        13523965420862241808,
+        9173788658396155989,
+        81809762287722886,
+        14028336621572073950,
+        7084039991406194845,
+        1211900883258462072,
+        17941713396395801745,
+        11554684447897871949,
+    ];
+    assert_eq!(digests, EXPECTED, "digests: {digests:?}");
+}
+
+#[test]
+fn xtrans_flat_grey_is_flat_in_pixel_mode() {
+    let dng = SynthDng::xtrans(42, 40).fill(|_, _, _| 0.18).to_bytes();
+    let out = convert(&dng, &opts(Mode::Pixel)).unwrap();
+    assert_eq!((out.width, out.height), (38, 36));
+    assert_flat(&read(&out.dng).1, 0.18, 5e-4);
+}
+
+/// CFAPattern is counted from the ActiveArea corner for X-Trans too, even
+/// when the offset isn't a multiple of the 6×6 repeat.
+#[test]
+fn xtrans_phase_is_read_from_the_active_area_corner() {
+    let mut s = SynthDng::xtrans(44, 41);
+    s.active_area = [1, 4, 41, 44];
+    s.fill(|_, _, c| if c == Color::Red { 0.5 } else { 0.0 });
+    let o = Options {
+        mode: Mode::Pixel,
+        weights: Weights {
+            r: 1.0,
+            g: 0.0,
+            b: 0.0,
+        },
+        ..Options::default()
+    };
+    let out = convert(&s.to_bytes(), &o).unwrap();
+    assert_eq!((out.width, out.height), (40, 40));
+    let px = read(&out.dng).1;
+    for r in 0..40 {
+        for c in 0..40 {
+            let red = s.color_at(r as u32 + 1, c as u32 + 4) == Color::Red;
+            assert_eq!(px[r * 40 + c] > 0.1, red, "({r},{c})");
+        }
+    }
+}
+
+#[test]
+fn merge4_refuses_xtrans_and_names_the_fix() {
+    let dng = SynthDng::xtrans(42, 40).fill(|_, _, _| 0.18).to_bytes();
+    let err = convert(&dng, &opts(Mode::Merge4)).unwrap_err().to_string();
+    assert!(
+        err.contains("X-Trans") && err.contains("pixel-local"),
+        "{err}"
+    );
+}
+
+#[test]
+fn pixel_edge_refuses_xtrans_and_names_the_fix() {
+    let dng = SynthDng::xtrans(42, 40).fill(|_, _, _| 0.18).to_bytes();
+    let err = convert(&dng, &opts(Mode::PixelEdge))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("X-Trans") && err.contains("pixel-local"),
+        "{err}"
+    );
+}
+
+#[test]
+fn xtrans_pixel_local_has_no_grid_on_flat_colour() {
+    // A saturated orange: pixel mode shows the pattern, pixel-local doesn't.
+    let dng = SynthDng::xtrans(42, 40)
+        .fill(|_, _, c| [0.6, 0.25, 0.05][c.index()])
+        .to_bytes();
+    let px = read(&convert(&dng, &opts(Mode::PixelLocal)).unwrap().dng).1;
+    let mean = px.iter().sum::<f64>() / px.len() as f64;
+    assert_flat(&px, mean, 2e-3);
+    let grid = read(&convert(&dng, &opts(Mode::Pixel)).unwrap().dng).1;
+    assert!(grid.iter().any(|p| (p - mean).abs() > 0.05));
+}
+
+#[test]
+fn xtrans_pixel_local_reaches_partial_cells_at_every_edge() {
+    // 37×35 active area: partial cells on the right and bottom, and a
+    // 1-column strip left of the cell origin.
+    let dng = SynthDng::xtrans(41, 39).fill(|_, _, _| 0.18).to_bytes();
+    let out = convert(&dng, &opts(Mode::PixelLocal)).unwrap();
+    assert_eq!((out.width, out.height), (37, 35));
+    assert_flat(&read(&out.dng).1, 0.18, 5e-4);
+}
+
+/// Pixel-local reads a steep slope across a cell as colour, so on a
+/// neutral gradient it drifts from pixel mode. X-Trans must drift no more
+/// than Bayer already does, and both must stay close on a gentle one.
+#[test]
+fn xtrans_pixel_local_tracks_pixel_on_neutral_gradients_like_bayer() {
+    let worst = |xtrans: bool, slope: f64| {
+        let mut s = if xtrans {
+            SynthDng::xtrans(44, 42)
+        } else {
+            SynthDng::new(44, 42)
+        };
+        s.fill(|r, c, _| 0.2 + slope * (r as f64 + c as f64).min(80.0));
+        let dng = s.to_bytes();
+        let local = read(&convert(&dng, &opts(Mode::PixelLocal)).unwrap().dng).1;
+        let pixel = read(&convert(&dng, &opts(Mode::Pixel)).unwrap().dng).1;
+        local
+            .iter()
+            .zip(&pixel)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max)
+    };
+    for slope in [0.001, 0.008] {
+        let (x, b) = (worst(true, slope), worst(false, slope));
+        assert!(x <= b + 1e-4, "slope {slope}: X-Trans {x} vs Bayer {b}");
+    }
+    assert!(worst(true, 0.001) < 1e-3);
 }

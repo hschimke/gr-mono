@@ -138,30 +138,41 @@ pub(crate) fn encode(
     ifd.set(tag::DEFAULT_CROP_ORIGIN, Entry::longs(&origin));
     ifd.set(tag::DEFAULT_CROP_SIZE, Entry::longs(&size));
 
-    for (list, t) in [(1, tag::OPCODE_LIST_1), (2, tag::OPCODE_LIST_2)] {
+    if let Some(e) = meta.raw.get(tag::OPCODE_LIST_1) {
+        let count = opcodes::parse_list(&e.data).map_or(0, |ops| ops.len());
+        if count > 0 {
+            warnings.push(Warning::OpcodeListSkipped { list: 1, count });
+        }
+    }
+    // List 2's vignetting goes first, ahead of any warp, as in the colour
+    // pipeline; then list 3's own opcodes.
+    let mut kept = Vec::new();
+    let lists = [
+        (
+            2,
+            tag::OPCODE_LIST_2,
+            opcodes::promote_list2 as fn(&[u8]) -> _,
+        ),
+        (3, tag::OPCODE_LIST_3, opcodes::rewrite_list3),
+    ];
+    for (list, t, pick) in lists {
         if let Some(e) = meta.raw.get(t) {
-            let count = opcodes::parse_list(&e.data).map_or(0, |ops| ops.len());
-            if count > 0 {
-                warnings.push(Warning::OpcodeListSkipped { list, count });
+            match pick(&e.data) {
+                Ok((ops, w)) => {
+                    kept.extend(ops);
+                    warnings.extend(w);
+                }
+                Err(_) => warnings.push(Warning::OpcodeListSkipped { list, count: 0 }),
             }
         }
     }
-    let mut needs_1_3 = false;
-    if let Some(e) = meta.raw.get(tag::OPCODE_LIST_3) {
-        match opcodes::rewrite_list3(&e.data) {
-            Ok((kept, w)) => {
-                warnings.extend(w);
-                if !kept.is_empty() {
-                    let raw: Vec<_> = kept.iter().map(Opcode::to_raw).collect();
-                    ifd.set(
-                        tag::OPCODE_LIST_3,
-                        Entry::undefined(opcodes::write_list(&raw)),
-                    );
-                    needs_1_3 = true;
-                }
-            }
-            Err(_) => warnings.push(Warning::OpcodeListSkipped { list: 3, count: 0 }),
-        }
+    let needs_1_3 = !kept.is_empty();
+    if needs_1_3 {
+        let raw: Vec<_> = kept.iter().map(Opcode::to_raw).collect();
+        ifd.set(
+            tag::OPCODE_LIST_3,
+            Entry::undefined(opcodes::write_list(&raw)),
+        );
     }
     // Readers older than this version may open the file; opcode lists need
     // at least 1.3.
@@ -568,45 +579,108 @@ mod tests {
         }
     }
 
-    #[test]
-    fn rewrites_opcode_list_3_and_drops_lists_1_and_2() {
-        use crate::opcodes::{id, write_list, RawOpcode};
-        let vignette = RawOpcode {
-            id: id::FIX_VIGNETTE_RADIAL,
+    fn vignette(k0: f64) -> crate::opcodes::RawOpcode {
+        crate::opcodes::RawOpcode {
+            id: crate::opcodes::id::FIX_VIGNETTE_RADIAL,
             version: [1, 3, 0, 0],
             flags: 0,
-            params: [0.1f64, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5]
+            params: [k0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5]
                 .iter()
                 .flat_map(|v| v.to_be_bytes())
                 .collect(),
-        };
-        let gain_map = RawOpcode {
-            id: id::GAIN_MAP,
+        }
+    }
+
+    fn gain_map() -> crate::opcodes::RawOpcode {
+        crate::opcodes::RawOpcode {
+            id: crate::opcodes::id::GAIN_MAP,
             version: [1, 3, 0, 0],
             flags: 0,
             params: vec![],
-        };
+        }
+    }
+
+    #[test]
+    fn rewrites_opcode_list_3_drops_list_1_and_promotes_list_2_vignetting() {
+        use crate::opcodes::{id, write_list};
         let mut m = meta();
         m.raw.set(
-            tag::OPCODE_LIST_3,
-            Entry::undefined(write_list(&[vignette.clone(), gain_map.clone()])),
+            tag::OPCODE_LIST_1,
+            Entry::undefined(write_list(&[gain_map()])),
         );
         m.raw.set(
             tag::OPCODE_LIST_2,
-            Entry::undefined(write_list(&[gain_map])),
+            Entry::undefined(write_list(&[vignette(0.2), gain_map()])),
+        );
+        m.raw.set(
+            tag::OPCODE_LIST_3,
+            Entry::undefined(write_list(&[vignette(0.1), gain_map()])),
         );
         let (dng, warnings) =
             encode(&image(4, 4, 0.0), &m, Mode::Pixel, Compression::None).unwrap();
         let ifd = parse(&dng);
         assert_eq!(
             ifd.get(tag::OPCODE_LIST_3).unwrap().data,
-            write_list(&[vignette])
+            write_list(&[vignette(0.2), vignette(0.1)])
         );
+        assert!(ifd.get(tag::OPCODE_LIST_1).is_none());
         assert!(ifd.get(tag::OPCODE_LIST_2).is_none());
         assert_eq!(
             ifd.get(tag::DNG_BACKWARD_VERSION).unwrap().data,
             vec![1, 3, 0, 0]
         );
-        assert_eq!(warnings.len(), 2);
+        let gm = |list| Warning::OpcodeSkipped {
+            list,
+            id: id::GAIN_MAP,
+            name: "GainMap",
+        };
+        assert_eq!(
+            warnings,
+            vec![
+                Warning::OpcodeListSkipped { list: 1, count: 1 },
+                gm(2),
+                gm(3)
+            ]
+        );
+    }
+
+    /// FixVignetteRadial in list 2 goes to the front of list 3, ahead of the
+    /// warp, as in the colour pipeline. This is what X100S DNGs carry.
+    #[test]
+    fn promotes_vignette_from_list_2_ahead_of_list_3() {
+        use crate::opcodes::{write_list, Opcode, RawOpcode};
+        let green = [1.0, 0.02, 0.0, 0.0, 0.0, 0.0];
+        let warp = |planes: &[[f64; 6]]| {
+            let mut p = (planes.len() as u32).to_be_bytes().to_vec();
+            for c in planes.iter().flatten().chain(&[0.5, 0.5]) {
+                p.extend(c.to_be_bytes());
+            }
+            RawOpcode {
+                id: crate::opcodes::id::WARP_RECTILINEAR,
+                version: [1, 3, 0, 0],
+                flags: 1,
+                params: p,
+            }
+        };
+        let mut m = meta();
+        m.raw.set(
+            tag::OPCODE_LIST_2,
+            Entry::undefined(write_list(&[vignette(0.1)])),
+        );
+        m.raw.set(
+            tag::OPCODE_LIST_3,
+            Entry::undefined(write_list(&[warp(&[[1.0; 6], green, [0.5; 6]])])),
+        );
+        let (dng, warnings) =
+            encode(&image(4, 4, 0.0), &m, Mode::Merge4, Compression::None).unwrap();
+        let ifd = parse(&dng);
+        let kept: Vec<_> = crate::opcodes::parse_list(&ifd.get(tag::OPCODE_LIST_3).unwrap().data)
+            .unwrap()
+            .iter()
+            .map(|r| Opcode::parse(r).unwrap().to_raw())
+            .collect();
+        assert_eq!(kept, vec![vignette(0.1), warp(&[green])]);
+        assert!(ifd.get(tag::OPCODE_LIST_2).is_none());
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 }
