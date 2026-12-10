@@ -24,6 +24,8 @@ KERNEL_POW = 1.0    # tent kernel sharpness
 MATCH_SCALE = 3.0   # match weight = exp(-cost / MATCH_SCALE)
 COVER_HALF = 0.2    # channel weight at which coverage is 0.5; one good sample (≈ 0.8) gives 0.8
 ROB_REL = 1.0       # robustness tolerance, relative to the guide: a loose guard only, since B is wrong exactly where copies help
+ROB_REL_REFINE = 0.3  # tolerance in later passes, whose guide is the copies' own consensus: copies of a *different* patch
+                      # that passed the blurred match (other glyphs on a page) disagree with it, true copies don't
 MATCH_BLUR = 1.0    # Gaussian blur of the matching guide, photosites
 GUIDE_REL = 0.02    # guide uncertainty added to the matching noise, relative
 PRIOR = 1e-6        # weight of the guide where no sample lands
@@ -59,7 +61,9 @@ def guide_noise(g: np.ndarray, noise_var: np.ndarray) -> np.ndarray:
     return np.maximum(sigma2 * nv / max(float(np.mean(nv)), 1e-12), 1e-10)
 
 
-def fuse(cfa: Cfa, m: Matches, guide: np.ndarray, noise_var: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def fuse(cfa: Cfa, m: Matches, guide: np.ndarray, noise_var: np.ndarray,
+         rob_rel: float | None = None) -> tuple[np.ndarray, np.ndarray]:
+    rob_rel = ROB_REL if rob_rel is None else rob_rel
     u = wb_domain(cfa)
     H, W = u.shape
     cm = colour_map(cfa.pattern, u.shape)
@@ -116,7 +120,7 @@ def fuse(cfa: Cfa, m: Matches, guide: np.ndarray, noise_var: np.ndarray) -> tupl
                 inb &= (yy >= ry[:, None, None]) & (yy < ry[:, None, None] + P) & \
                        (xx >= rx[:, None, None]) & (xx < rx[:, None, None] + P)
                 pred = guide[yy, xx, ch]
-                tol = 8 * nv[yy, xx] + (ROB_REL * np.abs(pred)) ** 2
+                tol = 8 * nv[yy, xx] + (rob_rel * np.abs(pred)) ** 2
                 rob = np.exp(-(val - pred) ** 2 / np.maximum(tol, 1e-12))
                 w = (wy * wx) ** KERNEL_POW * base_w * rob / count[yy, xx]
                 w = np.where(inb, w, 0.0)

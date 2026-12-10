@@ -26,9 +26,10 @@ def selfburst_maps(cfa: Cfa) -> dict[str, np.ndarray]:
     g0 = guide_rgb(cfa)
     b = to_mono(cfa, g0)
     guide, rgb, cov, m = g0, g0, np.zeros(cfa.v.shape), None
-    for _ in range(PASSES):
+    for p in range(PASSES):
         m = find_matches(*match_guide(guide, nv))
-        rgb, cov = fuse(cfa, m, guide, nv)
+        # Pass 1 checks samples loosely against B; later passes tightly against the copies' consensus.
+        rgb, cov = fuse(cfa, m, guide, nv, None if p == 0 else _fuse.ROB_REL_REFINE)
         guide = cov[..., None] * rgb + (1 - cov[..., None]) * g0
     mono = cov * to_mono(cfa, rgb) + (1 - cov) * b
 

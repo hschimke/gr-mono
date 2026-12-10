@@ -43,3 +43,11 @@ def test_bricks_beat_b_clean_and_noisy():
         m = selfburst_maps(cfa)
         assert m["coverage"][16:-16, 16:-16].mean() > 0.5
         assert psnr(m["mono"], t) > psnr(diffusion_method(cfa), t)
+
+
+def test_text_wrong_glyph_copies_do_not_lose_to_b():
+    # Different letters pass the patch match (the blurred B guide hides how
+    # they differ); pass 2 must reject their samples against the copies'
+    # own consensus, so text is no worse than B.
+    cfa, t = mosaic(SCENES["text_page"](0)[:256, :256], RGGB, NEUTRAL, W1, None, 0)
+    assert psnr(selfburst_method(cfa), t) >= psnr(diffusion_method(cfa), t) + 0.2
