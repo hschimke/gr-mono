@@ -427,6 +427,124 @@ B is now grmono's experimental `--mode pixel-edge` (`crates/grmono/src/edge.rs`)
    (C, or S's own first pass), and real photographs where repeats visibly
    matter: brickwork, tiled roofs, printed pages at distance.
 
+## New paradigms (Dec 10)
+
+Five new approaches, from `docs/superpowers/specs/2026-12-10-new-paradigms-mono-design.md`.
+Each was gated on the 30 real GR IV samples first. Survivors then climbed a
+budgeted ladder (`ladder.py`): T0 checks invariants (≤10 s), T1 runs home
+scenes and sentinels at 128² (≤60 s), and T2 runs every scene at 256²
+plus the nine real crops (≤300 s). The kill rule allows one revision after
+a T1 miss; a second miss parks the idea. **None was promoted.**
+
+| Idea | Verdict | Deciding result |
+|---|---|---|
+| 3. Lens CA as free dithering | killed at gate | median CA 0.22 photosite at 0.9 r_max; needs ≥ 0.25 (9 of 30 frames pass) |
+| 5. Light-source-aware gains | killed at gate | lamp glow holds the lamp's chroma for 0 rings on all 2342 lamp cores; needs ≥ 10 photosites |
+| 4b. Feasible colours (object-colour solid) | killed at gate | 0 of 180k blocks outside the synthetic solid; needs ≥ 0.1% |
+| 7. Grid → grain | killed at gate | leftover grid 0.099 (pixel-local) and 0.045 (B); needs ≥ 0.20 |
+| 8. Monochrome noise | parked at T1 | 128² ramps at gain 400: noise-curve error 0.57 vs bilinear's 0.23; zone plate at gain 400 −8 dB |
+| 4a. Spectral tone | parked at T1 | saturated tone error 0.143 vs 0.211 (pass); neutral change 0.00101 vs limit 0.001 (miss) |
+| 11. Paint by numbers | parked at T1 | colour edges 26.5 vs B's 32.5 dB; text on colour 17.0 vs 24.7; sentinel −16 dB |
+
+`uv run python verdicts.py` rebuilds the idea-level table from
+`results/gates.csv` and `results/ladder.csv`.
+
+**What decided each.**
+
+- **CA (3).** The GR IV's lateral CA is too small to use. Only 9 of 30
+  frames reach a quarter photosite of R/B shift at the frame edge.
+- **Lights (5).** Lamp glow on real night frames doesn't keep the lamp's
+  colour: within 1–2 rings it mixes with the surround. A per-lamp gain has
+  no region to apply to.
+- **Feasible colours (4b).** No real block falls outside the synthetic
+  object-colour solid, so nothing could be corrected. This is a weak kill:
+  the synthetic solid covers 92% of the chroma triangle, and a narrower,
+  measured solid might change it.
+- **Grain (7).** After pixel-local or B, there is too little leftover
+  grid to turn into grain.
+- **Monochrome noise (8).**
+  - Wins: with noise it gains 7–12 dB on red light (52.6 vs 40.7) and on
+    ramps (38.1 vs 31.2).
+  - Misses:
+    - At 128², bilinear's smoothing already sits closer to the
+      Monochrome's noise curve.
+    - Near strong edges the shrink backs off and keeps the colour
+      sensor's noise.
+    - At gain 400 it loses 8 dB on the zone plate.
+  - The one revision fixed the real cause of the first miss: noise
+    estimated from the image read zone-plate detail as noise. `Cfa` now
+    carries a known noise model; a DNG's NoiseProfile could supply it.
+- **Spectral tone (4a).**
+  - What it does: fitted per-light R, G, B weights predict a bare silicon
+    sensor's response. It corrects the base mode's tone by a smooth factor.
+  - Wins: every spectral scene, where the truth is the Monochrome, beat
+    its base: patch chart 28.0 vs 23.1 dB, materials 29.7 vs 25.6, lifted
+    zone plate 31.3 vs 21.7 (T2 run, before the upsampling fix).
+  - The miss:
+    - Neutral patch interiors are exact.
+    - The factor halos 1–2 blocks into neutral patches next to saturated
+      ones, by up to 4%, and that missed "neutrals unchanged" by 1e-5.
+  - It is the closest of the five. An edge-aware factor (guided by the
+    base output) is the obvious next try.
+- **Paint by numbers (11).**
+  - Wins:
+    - It places a hue step between photosites.
+    - It beats colour-aware pixel-local on the clean zone plate (34.1 vs
+      31.5 dB).
+  - Misses:
+    - It loses badly on clean colour edges (32.2 vs 55.6).
+    - In noise, a wrong saturated label multiplies a weak R or B reading
+      by 20× or more (rms 0.088 vs 0.031 at gain 400).
+
+**Time.** The spec targets 3 hours for the whole programme.
+
+| Phase | Commits | Wall clock (commit times) |
+|---|---|---|
+| Harness: dumps, Rust bridge, cache, metrics, ladder | f8d6978–85dc47c | 10:50–10:59 |
+| Spectral sensor and all seven gates | 6d2485b–25874da | 10:59–11:05 |
+| Spectral scenes | 021c66e | 11:09 |
+| Three idea climbs | 9b8f050–2d0006e | 11:09–11:30 |
+
+- **Ladder compute:** 4 s for idea 8, 12 s for idea 11 and 157 s for
+  idea 4a, which includes its one T2 at 150 s.
+- **Cache:** a warm T1 takes about 0.15 s, and the cold fill of all 12
+  T1 scenes takes 6 s.
+- **Gates:** each finished in seconds on the pre-dumped block planes.
+
+Development time, not compute, was the cost this time.
+
+**Pair sheets.** None: nothing was promoted, so `run_real.sheet_pair` was
+not written.
+
+**Caveats.**
+
+- **Synthetic sensor.**
+  - The spectral sensor is Gaussian dyes on silicon with an IR cut, not
+    measured GR IV curves.
+  - The dye amplitudes were calibrated to the median GR IV daylight
+    neutral, so the "realism" test is a calibration.
+  - The Monochrome curve is the same silicon with an IR cut.
+- **Idea 4a's departure from the plan.** It uses fitted linear weights,
+  not the planned 64² LP table. That table needs absolute reflectance,
+  which a photograph doesn't record: grey's factor swung from 1.26 to 1.95
+  with the brightness it was solved at.
+- **Rulings that changed what was measured.**
+  - Tone-changing ideas are judged for false detail only on scenes whose
+    truth is the spectral Monochrome. Against an equal-weight truth, a
+    correct contrast change reads as false detail.
+  - The sentinel and false-detail checks compare against the idea's own
+    base, not the best baseline, because colour-aware pixel-local fails
+    B's false-detail bound.
+- **Rust round-trip.** On one row of the R0000508 plate crop, 20 sites
+  differ by up to 0.03 between a crop run and a whole-frame run of Rust
+  pixel-local. The cause wasn't found. The test allows under 0.1% of
+  sites off by more than 1e-3.
+- **Colour-aware pixel-local's trade-off.** It scores 43.0 dB on colour
+  edges, against 22.9 for the original pixel-local, but loses on the zone
+  plate (30.1 vs pixel-edge's 39.4 at 128²).
+- **Idea 8 in a mode.** It bakes in noise reduction and grain, so it would
+  need a third named exception in `docs/design.md`.
+
 ## Reproduce
 
 From the repository root, once per sample:
