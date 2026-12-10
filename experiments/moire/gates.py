@@ -20,8 +20,17 @@ LIMIT = 120
 
 
 def _gates():
-    from moire.gates import ca, glow, noise, palette
-    g = {"ca": [ca.gate], "glow": [glow.gate], "noise": [noise.gate], "palette": [palette.gate]}
+    from moire.gates import (ca, diffraction, fisherrao, glow, hankel,
+                             hdr_clip, isophote, kspace, mdl, noise, palette,
+                             photon, selfboot, uot)
+    g = {
+        "ca": [ca.gate], "glow": [glow.gate], "noise": [noise.gate], "palette": [palette.gate],
+        "hdr_clip": [hdr_clip.gate], "diffraction": [diffraction.gate],
+        "photon": [photon.gate], "kspace": [kspace.gate],
+        "fisherrao": [fisherrao.gate], "isophote": [isophote.gate],
+        "selfboot": [selfboot.gate], "hankel": [hankel.gate],
+        "mdl": [mdl.gate], "uot": [uot.gate],
+    }
     try:
         from moire.gates import grain, spectral
         g["spectral"] = [spectral.gate_tone, spectral.gate_feasible]
