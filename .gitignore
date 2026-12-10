@@ -6,3 +6,4 @@
 experiments/moire/data/
 experiments/moire/.venv/
 .superpowers/
+experiments/moire/cache/
