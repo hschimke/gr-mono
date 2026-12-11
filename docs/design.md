@@ -612,8 +612,11 @@ caught per file.
 
 **Compressed output** (`Compression::LosslessJpeg`): pixel
 data is stored as 256×256 tiles, each a one-component, 16-bit lossless JPEG
-with predictor 1 (Compression 7), encoded with rawler's `ljpeg92` encoder.
-Edge tiles repeat the last row and column. Everything else in the file is
+(Compression 7), encoded with rawler's `ljpeg92` encoder. Each tile is
+encoded with all seven predictors of ITU T.81 table H.1 and keeps the
+smallest; the predictor sits in each tile's own scan header, so readers
+need nothing extra. Until Dec 10, 2026 every tile used predictor 1. Edge
+tiles repeat the last row and column. Everything else in the file is
 the same as uncompressed output. The CLI writes it by default since Dec 9,
 2026 (`--uncompressed` opts out; `--compress` is still accepted, hidden).
 The library's default stays `Compression::None`, because lossless JPEG
@@ -658,6 +661,32 @@ The same 11 files, in merge 4, pixel and pixel-local:
   including 0, 65535 and jumps of 32768 that wrap in 16-bit prediction.
 - **Uncompressed output is unchanged.** All 33 uncompressed outputs are
   byte-identical to those of the build before this change.
+
+### Per-tile predictor, verified on real files (Dec 10, 2026)
+
+No single predictor won everywhere. Predictor 4 (a + b − c) was best on
+the GR IV but up to 3% worse than predictor 1 in pixel-local on the Leica
+M240 and X100S. Choosing per tile beat every fixed predictor in every case:
+
+| Camera, mode (files) | Predictor 1, total | Per tile, total | Change |
+|---|---|---|---|
+| GR IV merge 4 (8) | 74.2MB | 66.0MB | −11.1% |
+| GR IV pixel (8) | 318MB | 293MB | −7.9% |
+| GR IV pixel-local (8) | 284MB | 267MB | −6.2% |
+| GR IV pixel-edge (8) | 269MB | 248MB | −7.8% |
+| M240 merge 4 (3) | 24.1MB | 23.2MB | −3.8% |
+| M240 pixel-local (3) | 101MB | 97.3MB | −3.4% |
+| M240 pixel-edge (3) | 93.8MB | 89.0MB | −5.1% |
+| X100S pixel-local (3) | 65.4MB | 64.0MB | −2.2% |
+
+- **Time.** About 0.1–0.2 s more per file in pixel mode, where encoding
+  is the largest share; the slower modes barely notice.
+- **Exact.** Apple ImageIO renders 14 outputs (GR IV and M240 in merge 4
+  and pixel-local, X100S in pixel-local) bit-identically to their
+  uncompressed twins. Their tiles use predictors 1, 2, 4, 5, 6 and 7
+  (predictor 7 most often; 3 never won). A unit test round-trips a tile of
+  full-range noise and ±32768 jumps through rawler's decoder with each of
+  the seven predictors.
 
 ### Wider camera support (Dec 9, 2026)
 
