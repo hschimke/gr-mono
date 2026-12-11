@@ -4,6 +4,7 @@
 .DS_Store
 /out/
 experiments/moire/data/
+/samples/
 experiments/moire/.venv/
 .superpowers/
 experiments/moire/cache/
