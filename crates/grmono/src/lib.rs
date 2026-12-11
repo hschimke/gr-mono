@@ -197,12 +197,29 @@ impl Compression {
     }
 }
 
+/// How finely the output's values are stored.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Precision {
+    /// Black at 1024 and white at 65535, whatever the input: about four
+    /// codes per input level on a 14-bit camera, the finest 16 bits allow.
+    #[default]
+    Full,
+    /// One code per input level, made finer by the filter's spread of
+    /// weights so a channel the filter scales down keeps its own levels.
+    /// The steps dropped are far below the sensor's noise, which is at
+    /// least about 2 levels even in deep shadow, so this changes no visible
+    /// tone. Files about 20% smaller with lossless JPEG; see the design
+    /// notes for measurements.
+    Sensor,
+}
+
 /// Conversion settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Options {
     pub mode: Mode,
     pub weights: Weights,
     pub compression: Compression,
+    pub precision: Precision,
 }
 
 /// The result of a conversion.
@@ -336,7 +353,11 @@ pub fn convert(input: &[u8], opts: &Options) -> Result<Converted, Error> {
         Mode::PixelPhoton => mono::pixel_photon(&cfa, opts.weights),
         Mode::PixelHdr => mono::pixel_hdr(&cfa, opts.weights),
     };
-    let (dng, encode_warnings) = encode::encode(&mono, &meta, opts.mode, opts.compression)?;
+    let levels = match opts.precision {
+        Precision::Full => encode::Levels::FULL,
+        Precision::Sensor => encode::Levels::sensor(&cfa, opts.weights),
+    };
+    let (dng, encode_warnings) = encode::encode(&mono, &meta, opts.mode, opts.compression, levels)?;
     warnings.extend(encode_warnings);
     Ok(Converted {
         dng,

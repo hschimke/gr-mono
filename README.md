@@ -31,6 +31,7 @@ grmono [OPTIONS] <INPUT>...
   --out-dir <DIR>           where to write             [default: next to input]
   --overwrite               replace existing outputs   [default: skip them]
   --uncompressed            store pixels uncompressed  [default: lossless JPEG]
+  --precision <full|sensor> how finely values are stored [default: full]
 ```
 
 - **merge4**: one pixel per 2×2 block. About 6.5MP, clean tones, no grid.
@@ -78,6 +79,13 @@ Pixels are stored with lossless JPEG, as the camera does; `--uncompressed`
 turns that off. Compressed files come out at about 68% of the size in
 merge 4 and 65–71% in the full-size modes, with identical values. It needs
 the `rawler` feature, which the CLI always has.
+
+`--precision sensor` stores one step per camera level instead of about
+four, and files come out about 20% smaller again. The dropped steps are far
+below the sensor's own noise: in the deep shadows of every sample tested,
+it adds at most 2% to the noise and changes no tone. Under a filter that
+weights one channel far below the others (such as `--filter red`) it keeps
+full precision, so files there are unchanged.
 
 Outputs are named `<stem>_mono-<mode>[-<filter>].dng`. Originals are never
 modified. Folders are scanned at the top level only. Already-mono DNGs,

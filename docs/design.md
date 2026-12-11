@@ -482,6 +482,7 @@ exits non-zero if any file failed.
       --out-dir <DIR>           where to write             [default: next to input]
       --overwrite               replace existing outputs   [default: skip them]
       --uncompressed            store pixels uncompressed  [default: lossless JPEG]
+  --precision <full|sensor> how finely values are stored [default: full]
 
 Example: `grmono --mode pixel ~/Pictures/GR/2026-12-05/` writes
 `R0001234_mono-pixel.dng` beside each original.
@@ -621,9 +622,20 @@ the same as uncompressed output. The CLI writes it by default since Dec 9,
 2026 (`--uncompressed` opts out; `--compress` is still accepted, hidden).
 The library's default stays `Compression::None`, because lossless JPEG
 needs the `rawler` feature: without it, it is refused as an invalid
-option. It doesn't use more stored precision, which would save more (about
-7 points of file size per bit dropped). The residuals are dominated
-by noise, so lossless compression of 16-bit codes saves only about a third.
+option. The residuals are dominated by noise, so lossless compression of
+16-bit codes saves only about a third.
+
+**Stored precision** (`Precision`): `Full`, the default, maps 0.0 to 1024
+and 1.0 to 65535 whatever the input, about four codes per level of a
+14-bit camera. `Sensor` (`--precision sensor`, added Dec 10, 2026) gives
+one code per input level, counted from the lowest black level to white,
+multiplied by the ratio of the largest to the smallest non-zero filter
+weight and capped at `Full`'s range. The headroom under black shrinks in
+proportion (258 codes on the GR IV). White balance gains and merge 4's
+shares only coarsen input steps or average noise down by less than they
+shrink levels, so they need no allowance; a weight far below the others
+does, because it scales its channel's levels and noise down by that much.
+That is why `--filter red` (weights 1, 0.1, 0.02) keeps `Full`.
 
 **Hostile input**: the TIFF reader caps IFD count, nesting, entry count and
 total copied tag bytes. Images over 400M photosites are refused before
@@ -687,6 +699,41 @@ M240 and X100S. Choosing per tile beat every fixed predictor in every case:
   (predictor 7 most often; 3 never won). A unit test round-trips a tile of
   full-range noise and ±32768 jumps through rawler's decoder with each of
   the seven predictors.
+
+### Sensor precision, verified on real files (Dec 10, 2026)
+
+Read noise had to be measured in the image: the GR IV's border outside
+ActiveArea is not masked (its mean is about 100 against a black of 64).
+In each file's darkest 1% of photosites, same-colour second differences
+give a noise floor of 1.8–3 input levels at the very least, and usually
+3–10. A step of one level adds uniform rounding noise of 0.29 levels RMS.
+
+Each row compares `--precision full` with `sensor`, both lossless JPEG.
+Added noise is the worst file's increase in noise in its darkest 1%,
+taken per CFA position from the `full` output; correlated neighbours make
+that noise read low, so the figure errs high.
+
+| Camera, mode (files) | Full | Sensor | Change | Worst added noise |
+|---|---|---|---|---|
+| GR IV merge 4 (10) | 79.8MB | 63.3MB | −20.6% | 1.1% |
+| GR IV pixel (10) | 351MB | 285MB | −18.7% | 0.3% |
+| GR IV pixel-local (10) | 322MB | 256MB | −20.4% | 0.3% |
+| GR IV pixel-edge (10) | 298MB | 233MB | −22.0% | 1.9% |
+| GR IV merge 4 and pixel-local, red filter (10) | | | 0% | 0% (keeps `Full`) |
+| M240 merge 4 (3) | 23.2MB | 18.5MB | −20.5% | 0.1% |
+| M240 pixel-local (3) | 97.3MB | 78.3MB | −19.5% | 0.04% |
+| M240 pixel-edge (3) | 89.0MB | 69.9MB | −21.4% | 0.1% |
+| X100S pixel-local (3) | 64.0MB | 51.6MB | −19.4% | 0.01% |
+
+- **Rendering.** Apple ImageIO renders 9 `sensor` outputs (GR IV merge 4,
+  pixel-local and pixel-edge, including both night shots; M240 and X100S
+  pixel-local) with the same mean as `full` to within 1 in 65535; pixels
+  differ by 2–5 in 65535 on average and 79 at most.
+- **`Full` is unchanged.** Merge 4 and pixel-local outputs of GR IV and
+  X100S files are byte-identical to those of the build before this change.
+- **Not measured:** `--mode pixel --filter red`, where green sites are
+  scaled to 0.1 and need the spread allowance most. The cap keeps it at
+  `Full`, so it is unchanged by construction.
 
 ### Wider camera support (Dec 9, 2026)
 

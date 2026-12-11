@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, ValueEnum};
-use grmono::{Compression, Error, Filter, Mode, Options, Weights};
+use grmono::{Compression, Error, Filter, Mode, Options, Precision, Weights};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -81,6 +81,18 @@ struct Cli {
     /// Lossless JPEG output. The default now; kept so older scripts still run.
     #[arg(long, hide = true, conflicts_with = "uncompressed")]
     compress: bool,
+
+    /// How finely values are stored: full = the finest 16 bits allow;
+    /// sensor = one step per camera level (finer under a filter), far
+    /// below the sensor's noise, for smaller files.
+    #[arg(long, value_enum, default_value = "full")]
+    precision: PrecisionArg,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum PrecisionArg {
+    Full,
+    Sensor,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -180,6 +192,10 @@ impl Plan {
                     Compression::None
                 } else {
                     Compression::LosslessJpeg
+                },
+                precision: match cli.precision {
+                    PrecisionArg::Full => Precision::Full,
+                    PrecisionArg::Sensor => Precision::Sensor,
                 },
             },
             suffix,
@@ -528,6 +544,15 @@ mod tests {
             name(&["--preset", "day", "--weights", "1,0.5,0"]),
             Path::new("/photos/R0001234_mono-pixel-local-w1_0.5_0.dng")
         );
+    }
+
+    #[test]
+    fn full_precision_is_the_default_and_sensor_keeps_the_name() {
+        let input = Path::new("/photos/R0001234.DNG");
+        assert_eq!(plan(&[]).options.precision, Precision::Full);
+        let p = plan(&["--precision", "sensor"]);
+        assert_eq!(p.options.precision, Precision::Sensor);
+        assert_eq!(p.output_for(input), plan(&[]).output_for(input));
     }
 
     #[test]

@@ -6,7 +6,7 @@
 
 use crate::opcodes::{self, Opcode};
 use crate::tiff::{self, tag, ty, Entry, Ifd};
-use crate::{Compression, Error, Mode, MonoImage, Warning};
+use crate::{CfaImage, Compression, Error, Mode, MonoImage, Warning, Weights};
 
 /// Stored value of 0.0 (black). The headroom below it keeps noise under the
 /// black level instead of clipping it.
@@ -72,13 +72,54 @@ pub(crate) struct SourceMeta {
     pub crop_size: [f64; 2],
 }
 
-/// Maps a linear value to its stored 16-bit code.
-#[inline]
-pub fn quantise(v: f32) -> u16 {
-    let span = (WHITE - BLACK_OFFSET) as f32;
-    (BLACK_OFFSET as f32 + v * span)
-        .round()
-        .clamp(0.0, WHITE as f32) as u16
+/// The stored codes of black (0.0) and white (1.0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Levels {
+    pub black: u16,
+    pub white: u16,
+}
+
+impl Levels {
+    /// The finest 16 bits allow: [`BLACK_OFFSET`] to [`WHITE`].
+    pub const FULL: Levels = Levels {
+        black: BLACK_OFFSET,
+        white: WHITE,
+    };
+
+    /// One code per input level, so the stored steps are as fine as the
+    /// camera's own. Input levels are counted from the lowest black level
+    /// to white, and multiplied by the ratio of the largest to the
+    /// smallest non-zero filter weight: a weight below the others shrinks
+    /// its channel's levels, and with them its noise, by that much. White
+    /// balance gains and merge 4's shares only make steps coarser or
+    /// average noise down by less than they shrink levels, so they need
+    /// nothing. Never finer than [`Levels::FULL`]. The headroom under
+    /// black keeps FULL's share of the range.
+    pub fn sensor(cfa: &CfaImage, weights: Weights) -> Levels {
+        let lowest_black = cfa.black.iter().copied().fold(f32::MAX, f32::min);
+        let range = (cfa.white - lowest_black).max(1.0);
+        let positive = [weights.r, weights.g, weights.b]
+            .into_iter()
+            .filter(|w| *w > 0.0);
+        let (lo, hi) = positive.fold((f32::MAX, 0f32), |(lo, hi), w| (lo.min(w), hi.max(w)));
+        let spread = if hi > 0.0 { hi / lo } else { 1.0 };
+        let full = (WHITE - BLACK_OFFSET) as f32;
+        let span = (range * spread).ceil().min(full);
+        let black = (BLACK_OFFSET as f32 * span / full).round();
+        Levels {
+            black: black as u16,
+            white: (black + span) as u16,
+        }
+    }
+
+    /// Maps a linear value to its stored code.
+    #[inline]
+    pub fn quantise(self, v: f32) -> u16 {
+        let span = (self.white - self.black) as f32;
+        (self.black as f32 + v * span)
+            .round()
+            .clamp(0.0, self.white as f32) as u16
+    }
 }
 
 /// Side of the square tiles lossless JPEG output is split into. A multiple
@@ -90,6 +131,7 @@ pub(crate) fn encode(
     meta: &SourceMeta,
     mode: Mode,
     compression: Compression,
+    levels: Levels,
 ) -> Result<(Vec<u8>, Vec<Warning>), Error> {
     let mut warnings = Vec::new();
     let mut ifd = Ifd::default();
@@ -124,8 +166,8 @@ pub(crate) fn encode(
         tag::UNIQUE_CAMERA_MODEL,
         Entry::ascii(&format!("{}{MODEL_SUFFIX}", meta.camera_model)),
     );
-    ifd.set(tag::BLACK_LEVEL, Entry::shorts(&[BLACK_OFFSET]));
-    ifd.set(tag::WHITE_LEVEL, Entry::shorts(&[WHITE]));
+    ifd.set(tag::BLACK_LEVEL, Entry::shorts(&[levels.black]));
+    ifd.set(tag::WHITE_LEVEL, Entry::shorts(&[levels.white]));
     // Exposure is unchanged: white is still where a neutral's first channel
     // clips, as in the colour file. Adjust by adding to this, never by
     // overwriting it.
@@ -185,7 +227,7 @@ pub(crate) fn encode(
 
     let exif = exif_ifd(meta);
 
-    let codes: Vec<u16> = img.data.iter().map(|&v| quantise(v)).collect();
+    let codes: Vec<u16> = img.data.iter().map(|&v| levels.quantise(v)).collect();
     let dng = match compression {
         Compression::None => {
             let pixels: Vec<u8> = codes.iter().flat_map(|c| c.to_le_bytes()).collect();
@@ -450,12 +492,20 @@ mod tests {
             height: h,
             data,
         };
-        let expected: Vec<u16> = img.data.iter().map(|&v| quantise(v)).collect();
+        let expected: Vec<u16> = img.data.iter().map(|&v| Levels::FULL.quantise(v)).collect();
         assert!(expected.contains(&0) && expected.contains(&WHITE));
         assert!(expected.contains(&32768));
 
-        let (plain, _) = encode(&img, &meta(), Mode::Pixel, Compression::None).unwrap();
-        let (lj, _) = encode(&img, &meta(), Mode::Pixel, Compression::LosslessJpeg).unwrap();
+        let (plain, _) =
+            encode(&img, &meta(), Mode::Pixel, Compression::None, Levels::FULL).unwrap();
+        let (lj, _) = encode(
+            &img,
+            &meta(),
+            Mode::Pixel,
+            Compression::LosslessJpeg,
+            Levels::FULL,
+        )
+        .unwrap();
         let ifd = parse(&lj);
         assert_eq!(ifd.uint(tag::COMPRESSION), Some(7));
         assert_eq!(ifd.uint(tag::TILE_WIDTH), Some(TILE as u32));
@@ -518,8 +568,16 @@ mod tests {
     #[test]
     fn lossless_jpeg_keeps_every_tag_of_the_plain_file() {
         let img = image(40, 30, 0.25);
-        let (plain, _) = encode(&img, &meta(), Mode::Merge4, Compression::None).unwrap();
-        let (lj, _) = encode(&img, &meta(), Mode::Merge4, Compression::LosslessJpeg).unwrap();
+        let (plain, _) =
+            encode(&img, &meta(), Mode::Merge4, Compression::None, Levels::FULL).unwrap();
+        let (lj, _) = encode(
+            &img,
+            &meta(),
+            Mode::Merge4,
+            Compression::LosslessJpeg,
+            Levels::FULL,
+        )
+        .unwrap();
         let (mut a, mut b) = (parse(&plain), parse(&lj));
         assert_eq!(a.uint(tag::COMPRESSION), Some(1));
         let layout = [
@@ -556,18 +614,55 @@ mod tests {
     }
 
     #[test]
+    fn sensor_levels_follow_the_input_range_and_filter() {
+        use crate::synth::SynthDng;
+        let dng = SynthDng::new(8, 8).to_bytes();
+        let mut cfa = crate::decode_cfa(&dng).unwrap();
+        cfa.black = vec![64.0, 64.0, 66.0, 64.0];
+        cfa.white = 16317.0;
+        // 16253 input levels: one code each, headroom scaled from 1024.
+        let none = Levels::sensor(&cfa, Weights::NONE);
+        assert_eq!(none.white - none.black, 16253);
+        assert_eq!(none.black, (1024.0f32 * 16253.0 / 64511.0).round() as u16);
+        // A green weight of 0.5 against red's 1 needs twice the codes.
+        let half = Weights {
+            r: 1.0,
+            g: 0.5,
+            b: 1.0,
+        };
+        assert_eq!(
+            Levels::sensor(&cfa, half).white - Levels::sensor(&cfa, half).black,
+            32506
+        );
+        // A zero weight is ignored; the red filter's spread of 50 hits the cap.
+        let zero = Weights {
+            r: 1.0,
+            g: 0.0,
+            b: 1.0,
+        };
+        assert_eq!(Levels::sensor(&cfa, zero), none);
+        assert_eq!(Levels::sensor(&cfa, Weights::RED), Levels::FULL);
+        // Values map linearly onto the new range, with headroom below black.
+        assert_eq!(none.quantise(0.0), none.black);
+        assert_eq!(none.quantise(1.0), none.white);
+        assert_eq!(none.quantise(0.5), none.black + 8127);
+        assert!(none.quantise(-0.001) < none.black);
+    }
+
+    #[test]
     fn quantises_with_headroom_below_black() {
-        assert_eq!(quantise(0.0), BLACK_OFFSET);
-        assert_eq!(quantise(1.0), WHITE);
-        assert_eq!(quantise(0.999_999_9), WHITE);
-        assert!(quantise(-0.001) < BLACK_OFFSET);
-        assert_eq!(quantise(-1.0), 0);
+        assert_eq!(Levels::FULL.quantise(0.0), BLACK_OFFSET);
+        assert_eq!(Levels::FULL.quantise(1.0), WHITE);
+        assert_eq!(Levels::FULL.quantise(0.999_999_9), WHITE);
+        assert!(Levels::FULL.quantise(-0.001) < BLACK_OFFSET);
+        assert_eq!(Levels::FULL.quantise(-1.0), 0);
     }
 
     #[test]
     fn writes_a_linear_raw_mono_dng() {
         let img = image(12, 8, 0.5);
-        let (dng, warnings) = encode(&img, &meta(), Mode::Pixel, Compression::None).unwrap();
+        let (dng, warnings) =
+            encode(&img, &meta(), Mode::Pixel, Compression::None, Levels::FULL).unwrap();
         assert!(warnings.is_empty());
         let ifd = parse(&dng);
         assert_eq!(ifd.uint(tag::PHOTOMETRIC), Some(34892));
@@ -591,12 +686,22 @@ mod tests {
             Some(vec![9, 6])
         );
         let off = ifd.uint(tag::STRIP_OFFSETS).unwrap() as usize;
-        assert_eq!(u16::from_le_bytes([dng[off], dng[off + 1]]), quantise(0.5));
+        assert_eq!(
+            u16::from_le_bytes([dng[off], dng[off + 1]]),
+            Levels::FULL.quantise(0.5)
+        );
     }
 
     #[test]
     fn never_carries_colour_tags_and_filters_exif() {
-        let (dng, _) = encode(&image(4, 4, 0.0), &meta(), Mode::Merge4, Compression::None).unwrap();
+        let (dng, _) = encode(
+            &image(4, 4, 0.0),
+            &meta(),
+            Mode::Merge4,
+            Compression::None,
+            Levels::FULL,
+        )
+        .unwrap();
         let ifd = parse(&dng);
         for t in [tag::CFA_PATTERN, tag::AS_SHOT_NEUTRAL, 50721] {
             assert!(ifd.get(t).is_none(), "tag {t} leaked");
@@ -614,7 +719,14 @@ mod tests {
     #[test]
     fn merge4_halves_the_crop_inside_the_original() {
         // Crop x: 3..12 → 1.5..6 → whole pixels 2..6. y: 2..8 → 1..4.
-        let (dng, _) = encode(&image(6, 4, 0.0), &meta(), Mode::Merge4, Compression::None).unwrap();
+        let (dng, _) = encode(
+            &image(6, 4, 0.0),
+            &meta(),
+            Mode::Merge4,
+            Compression::None,
+            Levels::FULL,
+        )
+        .unwrap();
         let ifd = parse(&dng);
         assert_eq!(
             ifd.get(tag::DEFAULT_CROP_ORIGIN).unwrap().uints(),
@@ -637,7 +749,8 @@ mod tests {
             m.crop_origin = o;
             m.crop_size = sz;
             for mode in [Mode::Merge4, Mode::Pixel] {
-                let (dng, _) = encode(&image(6, 4, 0.0), &m, mode, Compression::None).unwrap();
+                let (dng, _) =
+                    encode(&image(6, 4, 0.0), &m, mode, Compression::None, Levels::FULL).unwrap();
                 let ifd = parse(&dng);
                 let size = ifd.get(tag::DEFAULT_CROP_SIZE).unwrap().uints().unwrap();
                 assert!(size[0] >= 1 && size[1] >= 1);
@@ -682,8 +795,14 @@ mod tests {
             tag::OPCODE_LIST_3,
             Entry::undefined(write_list(&[vignette(0.1), gain_map()])),
         );
-        let (dng, warnings) =
-            encode(&image(4, 4, 0.0), &m, Mode::Pixel, Compression::None).unwrap();
+        let (dng, warnings) = encode(
+            &image(4, 4, 0.0),
+            &m,
+            Mode::Pixel,
+            Compression::None,
+            Levels::FULL,
+        )
+        .unwrap();
         let ifd = parse(&dng);
         assert_eq!(
             ifd.get(tag::OPCODE_LIST_3).unwrap().data,
@@ -737,8 +856,14 @@ mod tests {
             tag::OPCODE_LIST_3,
             Entry::undefined(write_list(&[warp(&[[1.0; 6], green, [0.5; 6]])])),
         );
-        let (dng, warnings) =
-            encode(&image(4, 4, 0.0), &m, Mode::Merge4, Compression::None).unwrap();
+        let (dng, warnings) = encode(
+            &image(4, 4, 0.0),
+            &m,
+            Mode::Merge4,
+            Compression::None,
+            Levels::FULL,
+        )
+        .unwrap();
         let ifd = parse(&dng);
         let kept: Vec<_> = crate::opcodes::parse_list(&ifd.get(tag::OPCODE_LIST_3).unwrap().data)
             .unwrap()

@@ -268,6 +268,54 @@ fn own_output_is_recognised_as_monochrome() {
     ));
 }
 
+/// Sensor precision stores one code per input level, keeping values to
+/// within rounding of full precision's.
+#[test]
+fn sensor_precision_stores_one_code_per_input_level() {
+    use grmono::Precision;
+    let dng = SynthDng::new(24, 20)
+        .fill(|x, y, _| 0.02 + 0.04 * (x + y) as f64)
+        .to_bytes();
+    for mode in [Mode::Merge4, Mode::Pixel, Mode::PixelLocal] {
+        let full = convert(&dng, &opts(mode)).unwrap();
+        let sensor = convert(
+            &dng,
+            &Options {
+                mode,
+                precision: Precision::Sensor,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let (fi, fpx) = read(&full.dng);
+        let si = Tiff::parse(&sensor.dng).unwrap().ifds.remove(0);
+        let (black, white) = (
+            si.uint(tag::BLACK_LEVEL).unwrap() as f64,
+            si.uint(tag::WHITE_LEVEL).unwrap() as f64,
+        );
+        assert_eq!(fi.uint(tag::WHITE_LEVEL), Some(65535));
+        let synth = SynthDng::new(1, 1);
+        let lowest_black = synth.black.iter().flatten().copied().min().unwrap();
+        let levels = (synth.white - lowest_black) as f64;
+        assert_eq!(white - black, levels, "{mode:?}");
+        let offs = si.get(tag::STRIP_OFFSETS).unwrap().uints().unwrap();
+        let px: Vec<f64> = sensor.dng[offs[0] as usize..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .take(fpx.len())
+            .map(|b| (u16::from_le_bytes(*b) as f64 - black) / (white - black))
+            .collect();
+        for (f, s) in fpx.iter().zip(&px) {
+            // Half a sensor step, plus full precision's own half step.
+            assert!(
+                (f - s).abs() <= 0.5 / levels + 0.5 / SPAN + 1e-9,
+                "{mode:?}: {f} vs {s}"
+            );
+        }
+    }
+}
+
 #[test]
 fn rejects_non_dngs_and_bad_weights() {
     assert!(matches!(
